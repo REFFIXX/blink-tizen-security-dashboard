@@ -47,6 +47,10 @@ class BlinkManager:
 
     # ---------------------------------------------------------------- lifecycle
     async def initialize(self) -> None:
+        async with self._login_lock:
+            await self._restore_saved_session()
+
+    async def _restore_saved_session(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.http = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=90, connect=20)
@@ -167,6 +171,7 @@ class BlinkManager:
         if not email or not password:
             return {"status": "error", "message": "Email and password are required."}
         async with self._login_lock:
+            previous = self.state
             self.state = "logging_in"
             self.last_error = None
             await self._discard_pending()
@@ -191,12 +196,12 @@ class BlinkManager:
                     "message": "Enter the code Blink sent to your email.",
                 }
             except asyncio.TimeoutError:
-                self.state = "login_required"
                 self.last_error = "Blink did not answer in time."
+                self._restore_login_state(previous)
                 return {"status": "error", "message": self.last_error}
             except Exception as exc:  # noqa: BLE001 - report login failure
-                self.state = "login_required"
                 self.last_error = _short_error(exc)
+                self._restore_login_state(previous)
                 LOGGER.warning("Blink login failed: %s", exc)
                 return {
                     "status": "error",
@@ -241,6 +246,14 @@ class BlinkManager:
             if self.session_file.exists():
                 with contextlib.suppress(OSError):
                     self.session_file.unlink()
+
+    def _restore_login_state(self, previous: str) -> None:
+        """A typo on the pairing page must not drop a session that already works."""
+
+        if previous == "ready" and self.blink is not None:
+            self.state = "ready"
+            return
+        self.state = "login_required"
 
     async def _discard_pending(self) -> None:
         self.pending = None

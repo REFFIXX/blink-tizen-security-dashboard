@@ -1,9 +1,11 @@
 /*
- * Defaults baked into the .wgt. The TV app stores overrides in localStorage,
- * so changing the bridge later does not require rebuilding (RED key).
+ * Default bridge address baked into the package.
  *
- * Set this to the LAN address of your bridge before building, for example:
- *   bridgeUrl: "http://192.0.2.10:8099"
+ * Leave this placeholder. On the TV, press RED and type the bridge address,
+ * for example http://192.168.1.20:8099. The TV stores that address, so you
+ * do not rebuild the package when the computer's IP changes.
+ *
+ * Set bridgeUrl here only when you want a package that already knows it.
  */
 window.BLINK_LIVE_CONFIG = {
   bridgeUrl: "http://YOUR_BRIDGE_IP:8099",

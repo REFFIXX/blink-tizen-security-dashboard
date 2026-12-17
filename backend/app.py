@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -20,11 +22,30 @@ from .live import LiveManager
 from .ts import TsManager
 from .setup_page import render_setup_page
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 LOGGER = logging.getLogger("blink_bridge")
+_TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s\"]+", re.IGNORECASE)
 ROOT = Path(__file__).resolve().parent.parent
 TIZEN_DIR = ROOT / "tizen"
 DEFAULT_DATA_DIR = ROOT / "data"
+
+
+def redact_log_text(text: str) -> str:
+    """Drop bridge tokens from access lines. WebSocket clients cannot set headers."""
+
+    return _TOKEN_QUERY.sub(r"\1***", text)
+
+
+class _RedactSecrets(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_log_text(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                redact_log_text(arg) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        return True
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -417,16 +438,25 @@ async def on_startup(app: web.Application) -> None:
     )
     if not shutil.which("ffmpeg"):
         LOGGER.error("ffmpeg is missing; live view will not work")
+    if not any(isinstance(item, _RedactSecrets) for item in LOGGER.filters):
+        LOGGER.addFilter(_RedactSecrets())
     BRIDGE = Bridge()
-    app["bridge"] = BRIDGE
     LOGGER.info("Blink Live Bridge %s starting (data: %s)", VERSION, BRIDGE.data_dir)
-    await BRIDGE.manager.initialize()
-    LOGGER.info("Blink state: %s", BRIDGE.manager.state)
+    # Blink restore can take a minute. The TV already polls while state is
+    # "starting", but only if this port is open. Do not block the listener.
+    BRIDGE.init_task = asyncio.create_task(
+        BRIDGE.manager.initialize(), name="blink-init"
+    )
 
 
 async def on_cleanup(app: web.Application) -> None:
     if BRIDGE is None:
         return
+    task = getattr(BRIDGE, "init_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
     await BRIDGE.live.close()
     await BRIDGE.hls.close()
     await BRIDGE.ts.close()

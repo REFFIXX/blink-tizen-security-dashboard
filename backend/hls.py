@@ -243,15 +243,24 @@ class HlsManager:
         self._sessions: dict[str, HlsSession] = {}
         self._lock = asyncio.Lock()
 
+    def _reusable(self, camera_id: str, audio_track: int) -> HlsSession | None:
+        """Find a live rendition by camera, not by the unguessable session id."""
+
+        want = 1 if audio_track else 0
+        for session in self._sessions.values():
+            if session.finished or session._stopping or session.last_error:
+                continue
+            if str(session.camera.camera_id) != str(camera_id):
+                continue
+            if session.audio_track != want:
+                continue
+            return session
+        return None
+
     async def get_or_create(self, camera_id: str, audio_track: int = 0) -> HlsSession:
         async with self._lock:
-            existing = self._sessions.get(camera_id)
-            if (
-                existing is not None
-                and not existing.finished
-                and existing.last_error is None
-                and existing.audio_track == (1 if audio_track else 0)
-            ):
+            existing = self._reusable(camera_id, audio_track)
+            if existing is not None:
                 existing.touch()
                 return existing
             for session in list(self._sessions.values()):

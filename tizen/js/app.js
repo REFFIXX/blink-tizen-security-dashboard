@@ -184,6 +184,16 @@
 
   var settings = initialSettings();
 
+  function isPlaceholderBridge(value) {
+    var host = "";
+    try {
+      host = new URL(String(value || "")).hostname.toLowerCase();
+    } catch (err) {
+      return false;
+    }
+    return host === "your_bridge_ip" || host === "your-bridge-ip";
+  }
+
   function normalizeBridge(value, quiet) {
     var raw = String(value || "").trim();
     if (!raw) {
@@ -196,6 +206,12 @@
       var parsed = new URL(raw);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         throw new Error("Use http:// or https://.");
+      }
+      if (isPlaceholderBridge(parsed.href)) {
+        if (!quiet) {
+          throw new Error("Replace YOUR_BRIDGE_IP with the address of the computer running the bridge.");
+        }
+        return "";
       }
       var path = parsed.pathname.replace(/\/+$/, "");
       return parsed.protocol + "//" + parsed.host + path;
@@ -1068,14 +1084,14 @@
     setLoader(
       "CHANNEL " + pad2(state.viewerIndex + 1) + " / AVPLAY",
       isReconnect ? "REOPENING THE EYE" : "WAKING CAMERA",
-      "Opening the TV's native HLS decoder. This avoids the TV's MSE limitation."
+      "Opening the TV's native " + (protocol === "ts" ? "MPEG-TS" : "HLS") + " player."
     );
     updateAudioUI();
     var protocol = state.playerProtocol;
     var endpoint = protocol === "ts" ? "/ts" : "/hls";
     api("/api/live/" + encodeURIComponent(camera.id) + endpoint, {
       method: "POST",
-      timeout: 75000,
+      timeout: 100000,
       body: JSON.stringify({ audio_track: settings.audioTrack })
     }).then(function (data) {
       if (token !== state.streamToken || state.activeView !== "viewer") {
@@ -1879,8 +1895,17 @@
       var active = document.activeElement;
       if (active && active.getAttribute && active.hasAttribute("data-audio-track")) {
         event.preventDefault();
-        state.settingsAudio = settings.audioTrack === 0 ? 1 : 0;
+        state.settingsAudio = state.settingsAudio === 1 ? 0 : 1;
         updateAudioSegments();
+        for (var segment = 0; segment < el.audioSegments.length; segment += 1) {
+          if (parseInt(el.audioSegments[segment].getAttribute("data-audio-track"), 10) === state.settingsAudio) {
+            try {
+              el.audioSegments[segment].focus();
+            } catch (focusErr) {
+              /* ignore */
+            }
+          }
+        }
         return;
       }
       event.preventDefault();

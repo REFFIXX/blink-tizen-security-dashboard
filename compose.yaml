@@ -1,22 +1,22 @@
 services:
   blink-live:
     build: .
+    image: blink-live:1.1.0
     container_name: blink-live
     restart: unless-stopped
     ports:
-      - "8099:8099"
+      - "${PORT:-8099}:${PORT:-8099}"
     volumes:
       - blink-live-data:/data
     environment:
-      TZ: Europe/Copenhagen
-      LOG_LEVEL: INFO
-      # Keep this on 0 for the primary Blink microphone track. If the TV is
-      # silent, try 1 in the TV app's audio-channel setting (or here).
-      BLINK_AUDIO: "1"
-      BLINK_AUDIO_TRACK: "0"
-      MAX_LIVE_SECONDS: "285"
-      # Optional shared secret. If set, also enter it in the TV app settings.
-      # BRIDGE_TOKEN: "change-me"
+      TZ: ${TZ:-Europe/Copenhagen}
+      PORT: ${PORT:-8099}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      BLINK_AUDIO: ${BLINK_AUDIO:-1}
+      BLINK_AUDIO_TRACK: ${BLINK_AUDIO_TRACK:-0}
+      MAX_LIVE_SECONDS: ${MAX_LIVE_SECONDS:-285}
+      # Empty unless BRIDGE_TOKEN is set in .env or the shell.
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:-}
     security_opt:
       - no-new-privileges:true
 

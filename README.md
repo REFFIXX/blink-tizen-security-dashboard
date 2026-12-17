@@ -1,57 +1,192 @@
 <p align="center">
-  <img src="docs/logo.png" alt="Blink / Live — Local TV Relay" width="100%">
+  <img src="docs/logo.png" alt="Blink / Live" width="100%">
 </p>
 
 <h1 align="center">Blink / Live</h1>
 
 <p align="center">
-  <b>Your Blink cameras. Your TV. Your LAN.</b><br>
-  A Monokai Pro–styled Samsung Tizen TV dashboard for live Blink doorbell and
-  outdoor camera feeds, with audio and remote-first navigation.
+  Live Blink cameras on a Samsung Tizen TV.<br>
+  The bridge stays on your network. The TV app is a remote-first dashboard.
 </p>
 
 <p align="center">
   <img alt="GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-ffd866?style=flat-square">
   <img alt="Tizen 6.0" src="https://img.shields.io/badge/Tizen-6.0%20TV-ff6188?style=flat-square">
   <img alt="Docker" src="https://img.shields.io/badge/bridge-Docker-78dce8?style=flat-square">
-  <img alt="AVPlay" src="https://img.shields.io/badge/player-AVPlay%20%C2%B7%20TS%2FHLS-a9dc76?style=flat-square">
 </p>
 
----
+Blink has no local RTSP or ONVIF stream. This project uses Blink's own live-view relay and keeps everything after that on your LAN: the account session, the remux, and the connection to the TV.
 
-Blink has no public local RTSP or ONVIF endpoint. This project does not pretend
-otherwise. It uses Blink's own live-view relay (the IMMIS protocol, through
-[blinkpy](https://github.com/fronzbot/blinkpy)) and keeps the rest local: account
-session, remuxing, HLS, and the TV connection.
+You need:
 
-The result is a proper 10-foot interface: two camera channels, a live full-screen
-view, camera audio, a remote-controlled settings screen, and no phone required
-once the bridge is linked.
+- A computer on the same Wi-Fi as the TV, with [Docker](https://docs.docker.com/get-docker/)
+- A Samsung Tizen 6 TV (2021 models) in developer mode
+- The Blink account that owns the cameras
+- A Windows PC for [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung), which signs and installs the TV app
 
 <p align="center">
-  <img src="docs/screenshots/home.png" alt="Blink / Live camera dashboard" width="100%">
+  <img src="docs/screenshots/home.png" alt="Camera dashboard" width="100%">
 </p>
 
-## Features
+## 1. Start the bridge
 
-- **Two-channel dashboard** with the latest Blink thumbnails, battery, signal
-  and temperature status.
-- **Full-screen live view** with AVPlay, the TV's native hardware decoder.
-- **Camera audio** — AAC-LC, listen-only.
-- **Remote-first** — arrows select, OK opens, BACK returns; RED opens settings.
-- **Low-latency first path** — raw MPEG-TS over HTTP for the shortest path the
-  TV will accept, with automatic HLS fallback.
-- **No re-encoding** in the bridge: H.264 and AAC are copied through, preserving
-  the camera's original 2K detail.
-- **Five-minute Blink limit handled** — the app reconnects a fresh session.
-- **30-second warm session** — reopening the same camera is nearly instant.
-- **Monokai Pro palette**, bundled fonts, no external UI assets.
-- **Tizen 6.0 safe** — no flex-gap dependency, no `clamp()`, no modern JS syntax
-  that breaks on the 2021 Chromium 76 engine.
+```bash
+git clone https://github.com/REFFIXX/blink-tizen-security-dashboard.git
+cd blink-tizen-security-dashboard
+docker compose up -d --build
+```
+
+The first build downloads the bridge and ffmpeg. When it finishes:
+
+```bash
+docker compose ps
+./scripts/bridge-url.sh
+```
+
+You should see a line like `http://192.168.1.20:8099`. That address is what the phone and the TV both use. `docker compose` reads [`.env`](.env.example) if you create one. You do not need a `.env` for a normal home network.
+
+Check the bridge from the same computer:
+
+```bash
+curl -fsS http://127.0.0.1:8099/api/health
+```
+
+`"ok": true` means the bridge is up. `"ready": false` means Blink is not linked yet. That is the next step.
+
+## 2. Link the Blink account
+
+On your phone or computer, open the pairing address from the script. It looks like:
+
+```text
+http://192.168.1.20:8099/setup
+```
+
+Sign in with the Blink account that owns the cameras. Blink emails a code. Enter that code on the same page. The bridge stores the refresh token and does not write the password to disk.
+
+The page should then list the cameras. Leave this computer awake. If it sleeps, the TV loses the stream.
 
 <p align="center">
-  <img src="docs/screenshots/viewer.png" alt="Full-screen live camera view" width="100%">
+  <img src="docs/screenshots/setup.png" alt="Pairing page" width="72%">
 </p>
+
+## 3. Install the app on the TV
+
+### Turn on developer mode
+
+1. On the TV, open **Apps**.
+2. Highlight any app and enter **12345** with the remote.
+3. Switch **Developer mode** on.
+4. Enter the IP address of the Windows PC that will run Apps2Samsung.
+5. Reboot the TV when it asks.
+
+### Install the package
+
+Download `BlinkLive.wgt` from the [latest release](https://github.com/REFFIXX/blink-tizen-security-dashboard/releases), or build the same unsigned package yourself:
+
+```bash
+python3 scripts/build_wgt.py
+```
+
+The file is `dist/BlinkLive.wgt`. It is unsigned. Samsung ties a distributor certificate to one developer account, so a signed file from this repository would not install on your TV. Apps2Samsung signs it during install.
+
+1. Open Apps2Samsung and select the TV.
+2. Choose **Custom WGT**.
+3. Select `BlinkLive.wgt`.
+4. Install, then open **Blink Live** from the TV's app list.
+
+If the TV already has Blink Live and the new install is rejected, the old app was signed by a different certificate. Uninstall it, install this package, and enter the bridge address again.
+
+Tizen Studio can also build a signed package with your own profile:
+
+```powershell
+.\scripts\build-wgt.ps1 -Profile BlinkLive
+.\scripts\install-tv.ps1 -Tv YOUR_TV_IP
+```
+
+## 4. Point the TV at the bridge
+
+The package does not know your address. That is deliberate.
+
+1. Open **Blink Live**.
+2. Press the **red** button on the remote.
+3. Enter the bridge address, including the port: `http://192.168.1.20:8099`
+4. Choose **Save & reconnect**.
+
+The TV remembers the address. You only do this again if the computer's IP changes.
+
+Then press **OK** on a camera. The first picture usually takes a few seconds while Blink wakes the camera. Live view runs for about five minutes, then the app opens a fresh session. That limit is Blink's.
+
+<p align="center">
+  <img src="docs/screenshots/viewer.png" alt="Full-screen live view" width="100%">
+</p>
+
+## Remote
+
+| Screen | Key | What it does |
+|---|---|---|
+| Home | Arrows | Move between cameras |
+| Home | OK | Open live view |
+| Home | Red | Bridge address, token, audio channel |
+| Live | Left / Right | Previous / next camera |
+| Live | OK | Sound hint. Volume is the TV volume |
+| Live | Back | Return to the cameras |
+| Anywhere | Back, twice | Leave the app |
+
+Closing a camera leaves the relay up for about 30 seconds, so opening that same camera again is quick. After that the bridge hangs up so a battery camera can sleep.
+
+## If something looks wrong
+
+| What you see | What to do |
+|---|---|
+| **No bridge address** | Press red and enter `http://` plus the computer's IP plus `:8099`. |
+| **Bridge offline** | On the computer: `curl http://127.0.0.1:8099/api/health` and `docker compose logs --tail 100`. The TV and the computer must be on the same network, with client isolation off. |
+| **Link your Blink account** | Finish step 2. Then press OK on the TV. |
+| **No picture** | Close any live view in the phone app. Blink allows one live view at a time. The camera also has to be online. |
+| **Picture, no sound** | Raise the TV volume. In settings, try audio channel 2. `NO AUDIO` means the camera did not send an AAC track. |
+| **Stream stops near five minutes** | Expected. The app reconnects. A battery camera wakes again. |
+| **Sign-in failed** on the pairing page | Check the email, password, and the emailed code. A wrong password does not unlink an account that is already working. |
+| Install error `[118, -4]` | The certificate does not cover this TV. Use Apps2Samsung Custom WGT and accept partner signing. |
+| Install error `[118, -19]` | The package id is wrong. Use the `BlinkLive.wgt` from this project (`BlinkLive1`). |
+
+Logs:
+
+```bash
+docker compose logs -f blink-live
+```
+
+## Optional: a shared token
+
+On a network other people can reach, set a long random token. Do not publish the bridge on your router. Anyone who can open the pairing page can unlink the account.
+
+```bash
+# .env
+BRIDGE_TOKEN=a-long-random-string
+```
+
+```bash
+docker compose up -d
+```
+
+Enter that same string in the TV settings, in **API token**. Media URLs stay open because the TV player cannot send a custom header. The session ids in those URLs are random, and the bridge is still LAN-only.
+
+## Update an install that already works
+
+The bridge and the TV app update separately.
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+The TV app you already installed keeps its saved address and keeps working against the new bridge. Install a new `.wgt` when you want the 1.1.0 remote fixes (the audio-channel control can switch back to channel 1, and a fresh package asks for the bridge address instead of trying the placeholder host).
+
+A prebuilt image is published with each release:
+
+```bash
+docker pull ghcr.io/reffixx/blink-tizen-security-dashboard:1.1.0
+```
+
+`docker compose up -d --build` does not need that image. Use the pull only if you would rather not build locally.
 
 ## How it works
 
@@ -60,286 +195,45 @@ Blink camera
     │  encrypted IMMIS relay (Blink cloud)
     ▼
 blinkpy on the bridge
-    │  raw MPEG-TS: H.264 + AAC
+    │  MPEG-TS: H.264 + AAC, copied, not re-encoded
     ▼
-┌──────────────────────────────────────────────┐
-│ blink-live bridge :8099                      │
-│                                              │
-│  raw TS  ──────────────► AVPlay (low latency)│
-│  ffmpeg -c copy ───────► HLS (fallback)      │
-│  ffmpeg -c copy ───────► fMP4 over WebSocket │
-│                          (browser fallback)  │
-└──────────────────────────────────────────────┘
-    │
+bridge :8099
+    ├─ raw MPEG-TS  → AVPlay   (tried first)
+    ├─ HLS          → AVPlay   (if the TV rejects raw TS)
+    └─ fragmented MP4 over WebSocket → desktop browsers
     ▼
 Samsung Tizen TV app
 ```
 
-The TV app prefers **raw MPEG-TS + AVPlay**. Some Tizen decoders reject that
-transport, so it automatically retries with **HLS + AVPlay**. A third path,
-fragmented MP4 over WebSocket + MediaSource, is kept for desktop development.
-
-### Repository map
-
-| Path | Purpose |
+| Path | What it is |
 |---|---|
-| `backend/blink_service.py` | Blink sign-in, 2FA, session storage, camera metadata, thumbnails |
-| `backend/live.py` | WebSocket/MSE live view and cleanup |
-| `backend/hls.py` | HLS rendition for AVPlay fallback |
-| `backend/ts.py` | Raw MPEG-TS live relay for AVPlay low-latency path |
-| `backend/app.py` | HTTP/WebSocket API and pairing page |
-| `backend/mp4_codec.py` | fMP4 codec discovery for MSE |
-| `tizen/` | Tizen web app (plain ES5-compatible JS + CSS) |
-| `tools/mock_bridge.py` | Development-only bridge and synthetic stream |
-| `tests/` | Unit and end-to-end remux/lifecycle tests |
+| `backend/` | The bridge: Blink session, raw TS, HLS, and the desktop WebSocket path |
+| `tizen/` | The TV app. Plain JavaScript that runs on the 2021 Chromium 76 engine |
+| `scripts/build_wgt.py` | Unsigned `.wgt` for Apps2Samsung |
+| `scripts/build-wgt.ps1` | Signed `.wgt` when Tizen Studio is installed |
+| `tools/mock_bridge.py` | A fake bridge for UI work, with no Blink account |
 
-## Quick start
-
-### 1. Run the bridge
-
-You need Docker with Compose and a host on the same LAN as the TV.
-
-```bash
-git clone https://github.com/softstaticx/blink-tizen-security-dashboard.git
-cd blink-tizen-security-dashboard
-docker compose up -d --build
-```
-
-The bridge listens on port **8099**. It stores its Blink session in the
-`blink-live-data` volume; no password is written to disk.
-
-### 2. Pair Blink once
-
-Open:
-
-```text
-http://YOUR_BRIDGE_IP:8099/setup
-```
-
-Sign in with the Blink account that owns the cameras. Blink emails a one-time
-code; enter it on the same page. The bridge keeps only the refresh/access
-tokens.
-
-<p align="center">
-  <img src="docs/screenshots/setup.png" alt="Blink pairing page" width="72%">
-</p>
-
-### 3. Build the Tizen app
-
-The app's bridge address is in [`tizen/config.js`](tizen/config.js). Set it to
-your bridge before building, or leave it and change it on the TV later with the
-**RED** key.
-
-```js
-window.BLINK_LIVE_CONFIG = {
-  bridgeUrl: "http://YOUR_BRIDGE_IP:8099",
-  apiToken: ""
-};
-```
-
-Build a signed `.wgt` with Tizen Studio/Tizen CLI:
-
-```powershell
-.\scripts\build-wgt.ps1 -Profile BlinkLive
-```
-
-Output: `dist/BlinkLive.wgt`.
-
-A signed `.wgt` is intentionally not committed: Samsung distributor certificates
-are tied to a TV/developer account. Build the package with your own profile so it
-can be installed on your TV.
-
-If Tizen CLI is not on `PATH`:
-
-```powershell
-.\scripts\build-wgt.ps1 `
-  -TizenCli "C:\tizen-studio\tools\ide\bin\tizen.bat" `
-  -Profile BlinkLive
-```
-
-Without Tizen CLI the script can create an unsigned package with `-Unsigned`,
-but the TV will need Apps2Samsung or another signing path.
-
-### 4. Install on the TV
-
-**Apps2Samsung (recommended)**
-
-1. Enable Developer Mode on the TV and allow the PC.
-2. Open Apps2Samsung.
-3. Select the TV.
-4. Choose **Custom WGT**.
-5. Select `dist/BlinkLive.wgt`.
-6. Install and open **Blink Live**.
-
-**Direct SDB** (Tizen Studio installed):
-
-```powershell
-.\scripts\install-tv.ps1 -Tv YOUR_TV_IP
-```
-
-The app is a standard Tizen 6.0 web widget; no root or custom firmware is
-required.
-
-## Remote controls
-
-| Screen | Key | Action |
-|---|---|---|
-| Home | ← ↑ → ↓ | Select camera |
-| Home | OK | Open live view |
-| Home | RED | Bridge settings |
-| Live | OK | Sound info / TV volume |
-| Live | ← / → | Previous / next camera |
-| Live | BACK | Return to the camera grid |
-| Any | BACK twice | Leave the app |
-| Settings | ↑ ↓ | Move between fields |
-| Settings | ← → | Change audio channel when focused |
-
-With AVPlay, audio is handled by the TV's native player; use the TV remote for
-volume. The desktop MSE fallback supports in-app mute.
-
-## Audio
-
-Blink can expose two AAC-LC microphone tracks. The HLS fallback selects one
-track (channel 1 by default). The raw TS path carries the original transport
-stream; AVPlay chooses its default audio track.
-
-If a camera has no audio, the app shows `NO AUDIO`; this is a camera/Blink
-limitation.
-
-## Latency and quality
-
-A live view has several unavoidable parts:
-
-1. Blink waking the battery camera (typically 3–10 s).
-2. Blink's cloud relay and the camera's next H.264 keyframe.
-3. The player's transport buffer.
-
-The bridge uses `-c:v copy` and `-c:a copy`, so **quality is not reduced by the
-bridge**. Probed camera feeds in testing were:
-
-- Doorbell: 1920×1920, H.264 High@L4.0 + AAC-LC
-- Outdoor: 2560×1440, H.264 High@L4.0 + AAC-LC
-
-The raw TS path avoids HLS's one-GOP live edge. HLS remains available for
-firmware that rejects chunked MPEG-TS. AVPlay is configured with a short
-initial buffer, and a closed viewer keeps the session warm for 30 seconds.
-
-The remaining delay is mostly Blink's cloud/relay and the camera's keyframe
-interval. Shortening the first frame further requires transcoding to shorter
-GOPs, which trades CPU and some image quality for latency.
-
-## Configuration
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `PORT` | `8099` | HTTP/WebSocket port |
-| `BLINK_BIND` | `0.0.0.0` | Bind address |
-| `BLINK_DATA_DIR` | `/data` | Session file location |
-| `BLINK_AUDIO` | `1` | Include camera audio |
-| `BLINK_AUDIO_TRACK` | `0` | HLS audio track: `0` or `1` |
-| `MAX_LIVE_SECONDS` | `285` | Server live-view guard; Blink stops around 5 minutes |
-| `BRIDGE_TOKEN` | empty | Optional shared token for every API call except health |
-| `LOG_LEVEL` | `INFO` | Python log level |
-| `TZ` | `Europe/Copenhagen` | Container timezone |
-
-The TV app stores `bridge`, `token` and `audioTrack` in `localStorage`.
-
-### Optional bridge token
-
-If the LAN is shared, set a long random `BRIDGE_TOKEN` in Compose and enter the
-same value in the TV settings. HLS/TS media routes are exempt because AVPlay
-cannot send custom headers; the session IDs are unguessable and LAN-only.
-
-## Security and privacy
-
-- **LAN only.** Do not port-forward the bridge. There is no separate login on
-  the pairing page; anyone who can reach it could unlink the account.
-- **Placeholders in this repo.** `YOUR_BRIDGE_IP`, `YOUR_TV_IP` and
-  `192.0.2.10` are documentation addresses. No real account credentials or
-  network details are included.
-- **Password is used once.** The bridge stores only Blink refresh/access tokens
-  in `/data/blink_session.json`; protect that volume.
-- **No third-party video service.** The camera stream still traverses Blink's
-  cloud relay, as it does in the Blink phone app. This project does not upload
-  footage anywhere else.
-- **No recording.** The bridge relays; it does not save clips.
-- **Listen-only audio.** Two-way talk is not implemented.
-- **Unofficial API.** Blink can change its API or live-view client checks at any
-  time. This is not affiliated with Blink or Amazon.
-
-## Troubleshooting
-
-### TV says “BRIDGE OFFLINE”
-
-- From a PC: `curl http://YOUR_BRIDGE_IP:8099/api/health`
-- On the bridge host: `docker logs --tail 100 blink-live`
-- Confirm the TV and bridge are on the same VLAN and client isolation is off.
-- Press **RED** on the TV and check the bridge URL.
-
-### “LINK YOUR BLINK ACCOUNT” does not advance
-
-- Open `/setup` and complete the 2FA step.
-- Check `/api/health` for `"blink":{"state":"ready"}`.
-- If the session expired, sign in again; the password is not stored.
-
-### No picture
-
-- Confirm the camera is online in the Blink app.
-- Close any live view on the phone; Blink allows one live view at a time.
-- Check `docker logs -f blink-live` for `ffmpeg`/relay errors.
-- If raw TS was rejected, the app should fall back to HLS automatically. A
-  brief “AVPLAY” loader followed by a working picture is normal.
-
-### No audio
-
-- AVPlay uses the TV volume; the app's button is informational.
-- In the HLS fallback, try **RED → Camera audio channel → Channel 2**.
-- `NO AUDIO` means the camera exposed no AAC track.
-
-### Live view stops after about five minutes
-
-This is Blink's limit. The app reconnects automatically. On battery cameras,
-each reconnect wakes the camera again.
-
-### Tizen install errors
-
-| Error | Meaning |
-|---|---|
-| `[118, -19] Parsing error` | Tizen package/app id must use the 10-character package rule (`BlinkLive1.Security` here). |
-| `[118, -4]` / certificate error | Use a distributor certificate covering this TV; in Apps2Samsung use Partner signing if prompted. |
-| `install failed[118]` | TV storage, developer mode, or host-PC permission issue. Reconnect with SDB and retry. |
+The bridge does not record, and it does not upload the stream anywhere except Blink's own relay, which the phone app uses too. Audio is listen-only.
 
 ## Development
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt
+.venv/bin/python -m unittest discover -s tests -v
+./scripts/dev.sh
 ```
 
-Run the mock bridge — no Blink account and no TV required:
+On Windows the same checks are `python -m venv .venv`, then `.venv\Scripts\python.exe`, and `.\scripts\dev.ps1`.
 
-```powershell
-.\scripts\dev.ps1
-```
-
-Then open <http://127.0.0.1:8098/app/>. The mock generates test frames and a
-synthetic fMP4 stream through the same media pipeline.
-
-Tests cover H.264/AAC discovery, real MPEG-TS → fMP4 remuxing with and without
-audio, watchdog/idle cleanup, API/WebSocket origin checks, and the setup surface.
+The mock bridge listens on <http://127.0.0.1:8098/app/>.
 
 ## Credits
 
-Standing on the work of the Blink reverse-engineering community:
+- [blinkpy](https://github.com/fronzbot/blinkpy) (MIT) for the Blink API and the IMMIS relay
+- [blink2video](https://github.com/nico579/blink2video) (GPL-3.0) for the live-view and ffmpeg approach this bridge was built from
+- [blink-liveview-middleware](https://github.com/amattu2/blink-liveview-middleware) and [immi2mpeg](https://github.com/Wilkware/immi2mpeg) for the protocol notes
+- [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung) for installing the package
+- Monokai Pro by Wimer Hazenberg for the palette
 
-- [blinkpy](https://github.com/fronzbot/blinkpy) (MIT) — Blink API and IMMIS relay.
-- [blink2video](https://github.com/nico579/blink2video) (GPL-3.0) — live-view,
-  audio and ffmpeg pipeline research that informed this implementation.
-- [blink-liveview-middleware](https://github.com/amattu2/blink-liveview-middleware)
-  and [immi2mpeg](https://github.com/Wilkware/immi2mpeg) — protocol documentation.
-- [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung) — Tizen install path.
-- Monokai Pro by Wimer Hazenberg for the palette.
-
-Licensed under **GPL-3.0**. See [`LICENSE`](LICENSE) and [`NOTICE.md`](NOTICE.md).
-Not affiliated with Blink, Amazon, Samsung or Tizen.
+GPL-3.0. See [`LICENSE`](LICENSE) and [`NOTICE.md`](NOTICE.md). Not affiliated with Blink, Amazon, Samsung, or Tizen.

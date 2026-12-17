@@ -205,10 +205,22 @@ class TsManager:
         self._sessions: dict[str, TsSession] = {}
         self._lock = asyncio.Lock()
 
+    def _reusable(self, camera_id: str) -> TsSession | None:
+        """Find a live relay by camera, not by the unguessable session id."""
+
+        for session in self._sessions.values():
+            if session.finished or session._stopping or session.last_error:
+                continue
+            if str(session.camera.camera_id) != str(camera_id):
+                continue
+            return session
+        return None
+
     async def get_or_create(self, camera_id: str) -> TsSession:
         async with self._lock:
-            existing = self._sessions.get(camera_id)
-            if existing is not None and not existing.finished and not existing.last_error:
+            existing = self._reusable(camera_id)
+            if existing is not None:
+                existing.touch()
                 return existing
             for session in list(self._sessions.values()):
                 await session.stop("Switched to another camera.")
