@@ -5,8 +5,8 @@
 <h1 align="center">Blink / Live</h1>
 
 <p align="center">
-  Live Blink cameras on a Samsung Tizen TV.<br>
-  The bridge stays on your network. The TV app is a remote-first dashboard.
+  Live Blink cameras on a Samsung TV.<br>
+  One command starts the bridge. The TV app is the remote.
 </p>
 
 <p align="center">
@@ -15,14 +15,7 @@
   <img alt="Docker" src="https://img.shields.io/badge/bridge-Docker-78dce8?style=flat-square">
 </p>
 
-Blink has no local RTSP or ONVIF stream. This project uses Blink's own live-view relay and keeps everything after that on your LAN: the account session, the remux, and the connection to the TV.
-
-You need:
-
-- A computer on the same Wi-Fi as the TV, with [Docker](https://docs.docker.com/get-docker/)
-- A Samsung Tizen 6 TV (2021 models) in developer mode
-- The Blink account that owns the cameras
-- A Windows PC for [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung), which signs and installs the TV app
+You need Docker on a computer that stays on, the TV on the same Wi-Fi, and a Windows PC with [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung). The Windows PC can be the computer that runs the bridge.
 
 <p align="center">
   <img src="docs/screenshots/home.png" alt="Camera dashboard" width="100%">
@@ -30,91 +23,63 @@ You need:
 
 ## 1. Start the bridge
 
-```bash
-git clone https://github.com/REFFIXX/blink-tizen-security-dashboard.git
-cd blink-tizen-security-dashboard
-docker compose up -d --build
-```
-
-The first build downloads the bridge and ffmpeg. When it finishes:
+Linux, one line. It starts the bridge and prints the address to open on your phone:
 
 ```bash
-docker compose ps
-./scripts/bridge-url.sh
+docker run -d --name blink-live --restart unless-stopped -p 8099:8099 -v blink-live-data:/data ghcr.io/reffixx/blink-tizen-security-dashboard:latest && echo "Pair at http://$(hostname -I | awk '{print $1}'):8099/setup"
 ```
 
-You should see a line like `http://192.168.1.20:8099`. That address is what the phone and the TV both use. `docker compose` reads [`.env`](.env.example) if you create one. You do not need a `.env` for a normal home network.
-
-Check the bridge from the same computer:
+The same command on a Mac, with the Wi-Fi address:
 
 ```bash
-curl -fsS http://127.0.0.1:8099/api/health
+docker run -d --name blink-live --restart unless-stopped -p 8099:8099 -v blink-live-data:/data ghcr.io/reffixx/blink-tizen-security-dashboard:latest && echo "Pair at http://$(ipconfig getifaddr en0):8099/setup"
 ```
 
-`"ok": true` means the bridge is up. `"ready": false` means Blink is not linked yet. That is the next step.
+Windows PowerShell:
+
+```powershell
+docker run -d --name blink-live --restart unless-stopped -p 8099:8099 -v blink-live-data:/data ghcr.io/reffixx/blink-tizen-security-dashboard:latest
+```
+
+Then open `http://YOUR-PC-IP:8099/setup`. That IP is the one in Windows network settings, the same kind of address the TV already uses for other devices.
+
+The printed address has to be one the TV can open. On WSL2, use the Windows PC's Wi-Fi address when the printed one starts with `172.`.
+
+Leave this computer awake. The Blink login stays in the `blink-live-data` volume.
 
 ## 2. Link the Blink account
 
-On your phone or computer, open the pairing address from the script. It looks like:
+Open the pairing address from step 1 on your phone. Sign in with the Blink account that owns the cameras. Blink emails a code. Enter that code on the same page. The bridge stores a refresh token and does not save the password.
 
-```text
-http://192.168.1.20:8099/setup
-```
-
-Sign in with the Blink account that owns the cameras. Blink emails a code. Enter that code on the same page. The bridge stores the refresh token and does not write the password to disk.
-
-The page should then list the cameras. Leave this computer awake. If it sleeps, the TV loses the stream.
+The page lists the cameras when linking works.
 
 <p align="center">
   <img src="docs/screenshots/setup.png" alt="Pairing page" width="72%">
 </p>
 
-## 3. Install the app on the TV
+## 3. Install the app
 
-### Turn on developer mode
+On the TV:
 
-1. On the TV, open **Apps**.
-2. Highlight any app and enter **12345** with the remote.
-3. Switch **Developer mode** on.
-4. Enter the IP address of the Windows PC that will run Apps2Samsung.
+1. Open **Apps**.
+2. Highlight any app and enter **12345**.
+3. Turn **Developer mode** on.
+4. Enter the IP of the Windows PC that will run Apps2Samsung. That is the install PC, which is a different question from the bridge address.
 5. Reboot the TV when it asks.
 
-### Install the package
+Download [BlinkLive.wgt](https://github.com/REFFIXX/blink-tizen-security-dashboard/releases/latest/download/BlinkLive.wgt). In Apps2Samsung, select the TV, choose **Custom WGT**, and install that file. Open **Blink Live**.
 
-Download `BlinkLive.wgt` from the [latest release](https://github.com/REFFIXX/blink-tizen-security-dashboard/releases), or build the same unsigned package yourself:
+The file is unsigned. Apps2Samsung signs it for your TV. A signed file from this repo would only install on the TV that created the certificate.
 
-```bash
-python3 scripts/build_wgt.py
-```
+## 4. Tell the TV where the bridge is
 
-The file is `dist/BlinkLive.wgt`. It is unsigned. Samsung ties a distributor certificate to one developer account, so a signed file from this repository would not install on your TV. Apps2Samsung signs it during install.
+1. Press the **red** button.
+2. Enter the bridge address from step 1, without `/setup`. Example: `http://192.168.1.20:8099`
+3. Choose **Save & reconnect**.
 
-1. Open Apps2Samsung and select the TV.
-2. Choose **Custom WGT**.
-3. Select `BlinkLive.wgt`.
-4. Install, then open **Blink Live** from the TV's app list.
+If Apps2Samsung asks for the bridge address before it installs, paste that same address there. The red button is how you change it later.
 
-If the TV already has Blink Live and the new install is rejected, the old app was signed by a different certificate. Uninstall it, install this package, and enter the bridge address again.
-
-Tizen Studio can also build a signed package with your own profile:
-
-```powershell
-.\scripts\build-wgt.ps1 -Profile BlinkLive
-.\scripts\install-tv.ps1 -Tv YOUR_TV_IP
-```
-
-## 4. Point the TV at the bridge
-
-The package does not know your address. That is deliberate.
-
-1. Open **Blink Live**.
-2. Press the **red** button on the remote.
-3. Enter the bridge address, including the port: `http://192.168.1.20:8099`
-4. Choose **Save & reconnect**.
-
-The TV remembers the address. You only do this again if the computer's IP changes.
-
-Then press **OK** on a camera. The first picture usually takes a few seconds while Blink wakes the camera. Live view runs for about five minutes, then the app opens a fresh session. That limit is Blink's.
+Press **OK** on a camera. The first picture takes a few seconds while Blink wakes the camera. A live view lasts about five minutes, then the app opens a new one. That limit is Blink's.
 
 <p align="center">
   <img src="docs/screenshots/viewer.png" alt="Full-screen live view" width="100%">
@@ -132,90 +97,86 @@ Then press **OK** on a camera. The first picture usually takes a few seconds whi
 | Live | Back | Return to the cameras |
 | Anywhere | Back, twice | Leave the app |
 
-Closing a camera leaves the relay up for about 30 seconds, so opening that same camera again is quick. After that the bridge hangs up so a battery camera can sleep.
+Closing a camera leaves the relay up for about 30 seconds, so opening it again is quick. After that the bridge hangs up and a battery camera can sleep.
 
-## If something looks wrong
+## When something is wrong
 
 | What you see | What to do |
 |---|---|
 | **No bridge address** | Press red and enter `http://` plus the computer's IP plus `:8099`. |
-| **Bridge offline** | On the computer: `curl http://127.0.0.1:8099/api/health` and `docker compose logs --tail 100`. The TV and the computer must be on the same network, with client isolation off. |
-| **Link your Blink account** | Finish step 2. Then press OK on the TV. |
+| **Bridge offline** | On the computer: `curl http://127.0.0.1:8099/api/health` and `docker logs --tail 100 blink-live`. The TV and the computer must be on the same network, with client isolation off. |
+| **Link your Blink account** | Finish step 2, then press OK on the TV. |
 | **No picture** | Close any live view in the phone app. Blink allows one live view at a time. The camera also has to be online. |
-| **Picture, no sound** | Raise the TV volume. In settings, try audio channel 2. `NO AUDIO` means the camera did not send an AAC track. |
+| **Picture, no sound** | Raise the TV volume. In settings, try audio channel 2. `NO AUDIO` means the camera sent no AAC track. |
 | **Stream stops near five minutes** | Expected. The app reconnects. A battery camera wakes again. |
 | **Sign-in failed** on the pairing page | Check the email, password, and the emailed code. A wrong password does not unlink an account that is already working. |
-| Install error `[118, -4]` | The certificate does not cover this TV. Use Apps2Samsung Custom WGT and accept partner signing. |
-| Install error `[118, -19]` | The package id is wrong. Use the `BlinkLive.wgt` from this project (`BlinkLive1`). |
+| Install error `[118, -4]` | The certificate does not cover this TV. Use Apps2Samsung Custom WGT and accept its signing prompt. |
+| Install error `[118, -19]` | Use the `BlinkLive.wgt` from this project. Its package id is `BlinkLive1`. If an older copy was signed by a different certificate, uninstall it first, then install again and enter the bridge address again. |
 
-Logs:
+Follow the log:
 
 ```bash
-docker compose logs -f blink-live
+docker logs -f blink-live
 ```
 
-## Optional: a shared token
+## Update
 
-On a network other people can reach, set a long random token. Do not publish the bridge on your router. Anyone who can open the pairing page can unlink the account.
+The TV keeps the address you saved. Updating the bridge does not require a new app.
 
 ```bash
-# .env
-BRIDGE_TOKEN=a-long-random-string
+docker pull ghcr.io/reffixx/blink-tizen-security-dashboard:latest
+docker rm -f blink-live
 ```
 
-```bash
-docker compose up -d
-```
+Run the command from step 1 again. The `blink-live-data` volume keeps the Blink login.
 
-Enter that same string in the TV settings, in **API token**. Media URLs stay open because the TV player cannot send a custom header. The session ids in those URLs are random, and the bridge is still LAN-only.
+Install a new `.wgt` only when you want a newer TV app. Version 1.1.0 is the one that can switch the audio channel back to channel 1 from the remote.
 
-## Update an install that already works
+## From the git repo
 
-The bridge and the TV app update separately.
+Cloning is for a local build, or for changing the port and the timezone in `.env`:
 
 ```bash
-git pull
+git clone https://github.com/REFFIXX/blink-tizen-security-dashboard.git
+cd blink-tizen-security-dashboard
 docker compose up -d --build
+./scripts/bridge-url.sh
 ```
 
-The TV app you already installed keeps its saved address and keeps working against the new bridge. Install a new `.wgt` when you want the 1.1.0 remote fixes (the audio-channel control can switch back to channel 1, and a fresh package asks for the bridge address instead of trying the placeholder host).
-
-A prebuilt image is published with each release. The tag matches the git tag, including the `v`:
+Build the same unsigned widget the release ships:
 
 ```bash
-docker pull ghcr.io/reffixx/blink-tizen-security-dashboard:v1.1.0
-docker tag ghcr.io/reffixx/blink-tizen-security-dashboard:v1.1.0 blink-live:1.1.0
-docker compose up -d
+python3 scripts/build_wgt.py
 ```
 
-`:latest` is the same image. `docker compose up -d --build` still builds from this repo and does not need the pull.
+The file is `dist/BlinkLive.wgt`.
+
+## Optional token
+
+On a network other people can reach, set a long random token. Do not publish port 8099 on your router. Anyone who can open the pairing page can unlink the account.
+
+```bash
+docker rm -f blink-live
+docker run -d --name blink-live --restart unless-stopped -p 8099:8099 -e BRIDGE_TOKEN=a-long-random-string -v blink-live-data:/data ghcr.io/reffixx/blink-tizen-security-dashboard:latest
+```
+
+Enter that same string in the TV settings, in **API token**.
 
 ## How it works
+
+Blink has no local RTSP stream. The bridge uses Blink's own live-view relay and keeps the rest on your LAN.
 
 ```text
 Blink camera
     │  encrypted IMMIS relay (Blink cloud)
     ▼
-blinkpy on the bridge
-    │  MPEG-TS: H.264 + AAC, copied, not re-encoded
-    ▼
 bridge :8099
-    ├─ raw MPEG-TS  → AVPlay   (tried first)
-    ├─ HLS          → AVPlay   (if the TV rejects raw TS)
-    └─ fragmented MP4 over WebSocket → desktop browsers
-    ▼
-Samsung Tizen TV app
+    ├─ raw MPEG-TS  → TV player, tried first
+    ├─ HLS          → TV player, if the TV rejects raw TS
+    └─ fragmented MP4 over WebSocket → a desktop browser
 ```
 
-| Path | What it is |
-|---|---|
-| `backend/` | The bridge: Blink session, raw TS, HLS, and the desktop WebSocket path |
-| `tizen/` | The TV app. Plain JavaScript that runs on the 2021 Chromium 76 engine |
-| `scripts/build_wgt.py` | Unsigned `.wgt` for Apps2Samsung |
-| `scripts/build-wgt.ps1` | Signed `.wgt` when Tizen Studio is installed |
-| `tools/mock_bridge.py` | A fake bridge for UI work, with no Blink account |
-
-The bridge does not record, and it does not upload the stream anywhere except Blink's own relay, which the phone app uses too. Audio is listen-only.
+Audio is listen-only. The bridge does not record.
 
 ## Development
 
@@ -226,9 +187,7 @@ python3 -m venv .venv
 ./scripts/dev.sh
 ```
 
-On Windows the same checks are `python -m venv .venv`, then `.venv\Scripts\python.exe`, and `.\scripts\dev.ps1`.
-
-The mock bridge listens on <http://127.0.0.1:8098/app/>.
+The mock bridge listens on <http://127.0.0.1:8098/app/>. It needs no Blink account.
 
 ## Credits
 
