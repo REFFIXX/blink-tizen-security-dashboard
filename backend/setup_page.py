@@ -145,7 +145,7 @@ SETUP_HTML = r"""<!doctype html>
   </div>
 
   <footer class="foot">
-    <span>BLINK LIVE BRIDGE · <span id="version">v1.1.0</span></span>
+    <span>BLINK LIVE BRIDGE · <span id="version">v1.1.1</span></span>
     <span>Not affiliated with Blink or Amazon.</span>
   </footer>
 </main>
@@ -207,7 +207,7 @@ SETUP_HTML = r"""<!doctype html>
   const refresh = async () => {
     try {
       const health = await api('/api/health');
-      $('version').textContent = health.version || 'v1.1.0';
+      $('version').textContent = health.version || 'v1.1.1';
       $('healthDot').className = 'dot ' + (health.blink.ready ? 'ok' : 'bad');
       $('healthText').textContent = health.blink.ready ? 'BLINK LINKED' : 'BLINK NOT LINKED';
       if (health.blink.ready) {

@@ -22,7 +22,7 @@ from .live import LiveManager
 from .ts import TsManager
 from .setup_page import render_setup_page
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 LOGGER = logging.getLogger("blink_bridge")
 _TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s\"]+", re.IGNORECASE)
 ROOT = Path(__file__).resolve().parent.parent
@@ -80,16 +80,27 @@ class Bridge:
                 "data_dir": str(self.data_dir),
             },
             "blink": self.manager.status(),
-            "live": {
-                **self.live.active(),
-                **self.hls.active(),
-                **self.ts.active(),
-            },
+            # Health is public. HLS and TS session ids are the media URLs.
+            "live": _public_live(
+                {
+                    **self.live.active(),
+                    **self.hls.active(),
+                    **self.ts.active(),
+                }
+            ),
             "ffmpeg": shutil.which("ffmpeg"),
         }
 
 
 BRIDGE: Bridge | None = None
+
+
+def _public_live(active: dict[str, str]) -> dict[str, str]:
+    """Drop session ids. The TV only counts these entries."""
+    return {
+        f"stream-{index}": state
+        for index, state in enumerate(active.values(), start=1)
+    }
 
 
 def _bridge() -> Bridge:

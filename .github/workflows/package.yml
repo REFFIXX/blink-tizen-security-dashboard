@@ -40,15 +40,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           notes=$(cat <<'EOF'
-          ## Install
+          ## Bridge
 
-          1. Update the bridge: `docker compose up -d --build` (or pull `ghcr.io/reffixx/blink-tizen-security-dashboard`).
-          2. Install `BlinkLive.wgt` with Apps2Samsung → Custom WGT. That step signs it for your TV.
-          3. On the TV, press the red button and enter `http://YOUR_COMPUTER_IP:8099`.
+          On the Docker host:
 
-          The package in this release is unsigned on purpose. Samsung ties a distributor certificate to one developer account, so a signed file from this repo would not install on your TV.
+          ```bash
+          docker pull ghcr.io/reffixx/blink-tizen-security-dashboard:latest
+          docker rm -f blink-live
+          docker run -d --name blink-live --restart unless-stopped -p 8099:8099 -v blink-live-data:/data ghcr.io/reffixx/blink-tizen-security-dashboard:latest
+          ```
 
-          If Blink Live is already installed and the new install is rejected, uninstall the old app first, then install this one and enter the bridge address again.
+          The address is the Docker host's LAN address, for example `http://192.168.1.20:8099`.
+
+          ## TV app
+
+          Install `BlinkLive.wgt` only when this release changes the TV app. Apps2Samsung signs it. The file is unsigned here because a distributor certificate belongs to one Samsung account.
+
+          If the TV rejects an upgrade, uninstall the old app first, then install this one and enter the bridge address again.
           EOF
           )
           gh release create "$GITHUB_REF_NAME" dist/BlinkLive.wgt \
