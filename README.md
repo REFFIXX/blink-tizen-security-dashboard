@@ -29,7 +29,7 @@ Linux, one line. It starts the bridge and prints the address to open on your pho
 docker run -d --name blink-live --restart unless-stopped -p 8099:8099 -v blink-live-data:/data ghcr.io/reffixx/blink-tizen-security-dashboard:latest && echo "Pair at http://$(hostname -I | awk '{print $1}'):8099/setup"
 ```
 
-The same command on a Mac, with the Wi-Fi address:
+The same command on a Mac:
 
 ```bash
 docker run -d --name blink-live --restart unless-stopped -p 8099:8099 -v blink-live-data:/data ghcr.io/reffixx/blink-tizen-security-dashboard:latest && echo "Pair at http://$(ipconfig getifaddr en0):8099/setup"
@@ -41,9 +41,7 @@ Windows PowerShell:
 docker run -d --name blink-live --restart unless-stopped -p 8099:8099 -v blink-live-data:/data ghcr.io/reffixx/blink-tizen-security-dashboard:latest
 ```
 
-Then open `http://YOUR-PC-IP:8099/setup`. That IP is the one in Windows network settings, the same kind of address the TV already uses for other devices.
-
-The printed address has to be one the TV can open. On WSL2, use the Windows PC's Wi-Fi address when the printed one starts with `172.`.
+Open `http://<docker-lan-ip>:8099/setup`. That IP is the LAN address of the machine running Docker, the one on the same network as the TV. The `-p 8099:8099` flag publishes the bridge there. An address starting with `172.` is the private Docker or WSL network, and the TV cannot open it.
 
 Leave this computer awake. The Blink login stays in the `blink-live-data` volume.
 
