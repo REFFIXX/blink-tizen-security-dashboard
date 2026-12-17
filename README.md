@@ -180,13 +180,15 @@ docker compose up -d --build
 
 The TV app you already installed keeps its saved address and keeps working against the new bridge. Install a new `.wgt` when you want the 1.1.0 remote fixes (the audio-channel control can switch back to channel 1, and a fresh package asks for the bridge address instead of trying the placeholder host).
 
-A prebuilt image is published with each release:
+A prebuilt image is published with each release. The tag matches the git tag, including the `v`:
 
 ```bash
-docker pull ghcr.io/reffixx/blink-tizen-security-dashboard:1.1.0
+docker pull ghcr.io/reffixx/blink-tizen-security-dashboard:v1.1.0
+docker tag ghcr.io/reffixx/blink-tizen-security-dashboard:v1.1.0 blink-live:1.1.0
+docker compose up -d
 ```
 
-`docker compose up -d --build` does not need that image. Use the pull only if you would rather not build locally.
+`:latest` is the same image. `docker compose up -d --build` still builds from this repo and does not need the pull.
 
 ## How it works
 
