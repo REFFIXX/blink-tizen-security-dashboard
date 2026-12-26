@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.png" alt="Blink / Live: your Blink cameras, live on your Samsung TV" width="100%">
+  <a href="https://github.com/REFFIXX/blink-tizen-security-dashboard/releases/latest"><img src="docs/hero.svg" alt="Blink / Live. Your Blink cameras on your Samsung TV." width="100%"></a>
 </p>
 
 <p align="center">
