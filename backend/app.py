@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import hmac
+import io
 import json
 import logging
 import os
@@ -12,17 +14,19 @@ import re
 import shutil
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
+import segno
 from aiohttp import WSMsgType, web
 
 from .blink_service import BlinkManager
 from .hls import HlsManager, serve_hls
 from .live import LiveManager
-from .ts import TsManager
+from .sessions import SessionSuperseded
 from .setup_page import render_setup_page
+from .ts import TsManager
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 LOGGER = logging.getLogger("blink_bridge")
 _TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s\"]+", re.IGNORECASE)
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,6 +70,17 @@ class Bridge:
         self.live = LiveManager(self.manager.camera_lookup, self.max_live_seconds)
         self.hls = HlsManager(self.manager.camera_lookup, self.max_live_seconds)
         self.ts = TsManager(self.manager.camera_lookup, self.max_live_seconds)
+        self.wanted: tuple | None = None
+
+    async def claim(self, transport: str, camera_id: str, audio_track: int = 0) -> None:
+        """Hang up the other transports. Blink serialises live views."""
+
+        self.wanted = claim = (transport, camera_id, audio_track)
+        for name, manager in (("ws", self.live), ("hls", self.hls), ("ts", self.ts)):
+            if name != transport:
+                await manager.close()
+        if self.wanted != claim:
+            raise SessionSuperseded()
 
     def health(self) -> dict:
         return {
@@ -134,7 +149,9 @@ async def token_middleware(request: web.Request, handler):
         and not request.path.startswith("/api/ts/")
     ):
         supplied = request.headers.get("X-Bridge-Token") or request.query.get("token", "")
-        if not supplied or not hmac.compare_digest(supplied, token):
+        if not supplied or not hmac.compare_digest(
+            supplied.encode("utf-8"), token.encode("utf-8")
+        ):
             return web.json_response(
                 {"ok": False, "error": "Missing or invalid bridge token."}, status=401
             )
@@ -153,6 +170,41 @@ def _same_tv_origin(origin: str, request: web.Request) -> bool:
     if parsed.netloc == request.headers.get("Host", ""):
         return True
     return parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+
+
+@web.middleware
+async def origin_middleware(request: web.Request, handler):
+    """Stop other websites from driving the bridge through a browser on the LAN.
+
+    CORS hides the response but still delivers a plain POST, so without this any
+    page could unlink the Blink account or wake a camera.
+    """
+
+    origin = request.headers.get("Origin", "")
+    if request.method == "POST" and origin:
+        # Browsers set Sec-Fetch-Site themselves. It keeps the pairing page
+        # working behind a reverse proxy that rewrites Host.
+        allowed = request.headers.get("Sec-Fetch-Site") == "same-origin"
+        if not allowed and request.path.startswith("/api/auth/"):
+            # Only the pairing page signs in or unlinks, never the TV's file origin.
+            allowed = urlsplit(origin).netloc == request.headers.get("Host", "")
+        elif not allowed:
+            allowed = _same_tv_origin(origin, request)
+        if not allowed:
+            message = "This origin is not allowed to control the bridge."
+            return web.json_response(
+                {"ok": False, "status": "error", "error": message, "message": message},
+                status=403,
+            )
+    return await handler(request)
+
+
+async def _json_object(request: web.Request) -> dict | None:
+    try:
+        payload = await request.json()
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 async def _cors_prepare(request: web.Request, response: web.StreamResponse) -> None:
@@ -185,7 +237,7 @@ async def app_index(request: web.Request) -> web.StreamResponse:
 
 async def setup_page(request: web.Request) -> web.Response:
     return web.Response(
-        text=render_setup_page(),
+        text=render_setup_page(VERSION),
         content_type="text/html",
         headers={
             "Cache-Control": "no-store",
@@ -244,17 +296,41 @@ async def camera_thumbnail(request: web.Request) -> web.Response:
     image = await _bridge().manager.thumbnail(camera_id)
     if not image:
         return web.Response(status=404, text="No thumbnail")
+    # no-cache means "ask first": an unchanged picture costs a 304, not a download.
+    headers = {
+        "Cache-Control": "private, no-cache",
+        "ETag": f'"{hashlib.sha1(image).hexdigest()}"',
+    }
+    if request.headers.get("If-None-Match") == headers["ETag"]:
+        return web.Response(status=304, headers=headers)
+    return web.Response(body=image, content_type="image/jpeg", headers=headers)
+
+
+def setup_qr_svg(base: str, token: str = "") -> bytes:
+    url = base + "/setup" + ("?token=" + quote(token, safe="") if token else "")
+    out = io.BytesIO()
+    segno.make(url, error="m", micro=False).save(
+        out, kind="svg", scale=8, border=3, dark="#221f22", light="#fcfcfa"
+    )
+    return out.getvalue()
+
+
+async def setup_qr(request: web.Request) -> web.Response:
+    """The pairing address as a QR code, for the TV's "link your account" screen."""
+
+    base = request.query.get("base", "").rstrip("/")
+    if not re.match(r"https?://[^/\s]", base) or len(base) > 300:
+        return web.Response(status=400, text="base must be the bridge URL")
     return web.Response(
-        body=image,
-        content_type="image/jpeg",
+        body=setup_qr_svg(base, _bridge().token),
+        content_type="image/svg+xml",
         headers={"Cache-Control": "no-store"},
     )
 
 
 async def auth_start(request: web.Request) -> web.Response:
-    try:
-        payload = await request.json()
-    except ValueError:
+    payload = await _json_object(request)
+    if payload is None:
         return web.json_response({"status": "error", "message": "Invalid JSON."}, status=400)
     email = str(payload.get("email", ""))
     password = str(payload.get("password", ""))
@@ -263,9 +339,8 @@ async def auth_start(request: web.Request) -> web.Response:
 
 
 async def auth_verify(request: web.Request) -> web.Response:
-    try:
-        payload = await request.json()
-    except ValueError:
+    payload = await _json_object(request)
+    if payload is None:
         return web.json_response({"status": "error", "message": "Invalid JSON."}, status=400)
     result = await _bridge().manager.verify_2fa(str(payload.get("code", "")))
     return web.json_response(result, status=200 if result["status"] != "error" else 400)
@@ -282,24 +357,20 @@ async def auth_reset(request: web.Request) -> web.Response:
 async def hls_start(request: web.Request) -> web.Response:
     bridge = _bridge()
     camera_id = request.match_info["camera_id"]
+    payload = await _json_object(request) or {}
     try:
-        payload = await request.json()
-    except ValueError:
-        payload = {}
-    try:
-        audio_track = int(payload.get("audio_track", 0))
+        audio_track = 1 if int(payload.get("audio_track", 0)) else 0
     except (TypeError, ValueError):
         audio_track = 0
     if bridge.manager.camera_lookup(camera_id) is None:
         return web.json_response(
             {"ok": False, "error": "Camera not found."}, status=404
         )
-    # Blink serialises live views.  Never leave another rendition running while
-    # AVPlay opens the HLS rendition.
-    await bridge.live.close()
-    await bridge.ts.close()
     try:
+        await bridge.claim("hls", camera_id, audio_track)
         session = await bridge.hls.get_or_create(camera_id, audio_track)
+    except SessionSuperseded as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=409)
     except Exception as exc:  # noqa: BLE001
         LOGGER.warning("Could not start HLS live view: %s", exc)
         return web.json_response(
@@ -332,10 +403,16 @@ async def ts_start(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": "Camera not found."}, status=404
         )
-    await bridge.live.close()
-    await bridge.hls.close()
+    if not _env_bool("BLINK_AUDIO", True):
+        # Raw TS is Blink's own stream, sound included. Only HLS can drop it.
+        return web.json_response(
+            {"ok": False, "error": "Audio is off on this bridge. Use HLS."}, status=503
+        )
     try:
+        await bridge.claim("ts", camera_id)
         session = await bridge.ts.get_or_create(camera_id)
+    except SessionSuperseded as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=409)
     except Exception as exc:  # noqa: BLE001
         LOGGER.warning("Could not start raw TS live view: %s", exc)
         return web.json_response(
@@ -375,7 +452,7 @@ async def live_ws(request: web.Request) -> web.StreamResponse:
         audio_track = 0
     audio_track = 1 if audio_track else 0
 
-    ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=0)
+    ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=64 * 1024)
     await ws.prepare(request)
 
     camera = bridge.manager.camera_lookup(camera_id)
@@ -390,9 +467,8 @@ async def live_ws(request: web.Request) -> web.StreamResponse:
         await ws.close(code=1008)
         return ws
 
-    await bridge.hls.close()
-    await bridge.ts.close()
     try:
+        await bridge.claim("ws", camera_id, audio_track)
         session = await bridge.live.get_or_create(camera_id, audio_track)
     except Exception as exc:  # noqa: BLE001 - report to the TV
         LOGGER.warning("Could not create live session: %s", exc)
@@ -475,7 +551,7 @@ async def on_cleanup(app: web.Application) -> None:
 
 
 def create_app() -> web.Application:
-    app = web.Application(middlewares=[error_middleware, token_middleware])
+    app = web.Application(middlewares=[error_middleware, origin_middleware, token_middleware])
     app.on_response_prepare.append(_cors_prepare)
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -484,6 +560,7 @@ def create_app() -> web.Application:
     app.router.add_get("/setup", setup_page)
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/doctor", doctor)
+    app.router.add_get("/api/setup-qr.svg", setup_qr)
     app.router.add_get("/api/cameras", cameras)
     app.router.add_get("/api/cameras/{camera_id}/thumbnail", camera_thumbnail)
     app.router.add_post("/api/auth/start", auth_start)

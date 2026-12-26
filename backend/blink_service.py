@@ -12,12 +12,15 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
-from blinkpy.auth import Auth, BlinkTwoFARequiredError
+from blinkpy.auth import Auth, BlinkTwoFARequiredError, UnauthorizedError
 from blinkpy.blinkpy import Blink
 
 LOGGER = logging.getLogger(__name__)
 
 REFRESH_SECONDS = 60
+RESTORE_DELAYS = (5, 10, 20, 40, 80, 160, 300)
+# One 401 can be a token that expired mid-request. Several in a row is a revoked login.
+MAX_UNAUTHORIZED = 3
 MODEL_NAMES = {
     "orchid": "Blink Video Doorbell 2K",
     "sonoran": "Blink Outdoor 4 2K",
@@ -41,36 +44,63 @@ class BlinkManager:
         self.pending: Blink | None = None
         self.http: aiohttp.ClientSession | None = None
         self._refresh_task: asyncio.Task | None = None
+        self._persist_task: asyncio.Task | None = None
         self._login_lock = asyncio.Lock()
         self._persist_lock = asyncio.Lock()
         self._closed = False
 
     # ---------------------------------------------------------------- lifecycle
     async def initialize(self) -> None:
-        async with self._login_lock:
-            await self._restore_saved_session()
+        """Restore the saved login, and keep trying while only the network is down.
+
+        After a power cut the Docker host is often up before the router. That
+        must not look like a lost login.
+        """
+
+        attempt = 0
+        while True:
+            async with self._login_lock:
+                if self.state != "starting":
+                    return  # someone signed in on the pairing page meanwhile
+                await self._restore_saved_session()
+                if self.state != "starting":
+                    return
+            delay = RESTORE_DELAYS[min(attempt, len(RESTORE_DELAYS) - 1)]
+            attempt += 1
+            LOGGER.warning(
+                "Blink is unreachable (%s). Trying again in %s s.", self.last_error, delay
+            )
+            await asyncio.sleep(delay)
+
+    def _ensure_http(self) -> None:
+        if self.http is None or self.http.closed:
+            self.http = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=90, connect=20)
+            )
 
     async def _restore_saved_session(self) -> None:
+        """Leaves the state at "starting" when another attempt makes sense."""
+
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.http = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=90, connect=20)
-        )
+        self._ensure_http()
         if not self.session_file.is_file():
             self.state = "login_required"
             LOGGER.info("No Blink session yet; setup is required")
             return
 
-        self.state = "starting"
         try:
             data = json.loads(self.session_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not a session file")
         except (OSError, ValueError) as exc:
             self.state = "login_required"
             self.last_error = f"Session file could not be read: {exc}"
             LOGGER.warning(self.last_error)
             return
 
+        saved_token = data.get("refresh_token")
+        blink = self._new_blink(data)
         try:
-            blink = self._new_blink(data)
             ok = await asyncio.wait_for(blink.start(), timeout=75)
             if not ok:
                 raise RuntimeError("Blink did not complete the saved session.")
@@ -81,13 +111,19 @@ class BlinkManager:
             self.last_error = "Blink requires a fresh sign-in code."
             LOGGER.info("Blink session requires 2FA; setup required")
         except asyncio.TimeoutError:
-            self.state = "error"
             self.last_error = "Blink took too long to restore the saved session."
-            LOGGER.warning(self.last_error)
-        except Exception as exc:  # noqa: BLE001 - bad token/network/format
-            self.state = "login_required"
+        except (aiohttp.ClientError, OSError) as exc:
             self.last_error = _short_error(exc)
-            LOGGER.warning("Blink session could not be restored: %s", exc)
+        except Exception as exc:  # noqa: BLE001 - bad token/format
+            self.last_error = _short_error(exc)
+            # A new token means Blink accepted the login and a later call failed.
+            if blink.auth.refresh_token == saved_token:
+                self.state = "login_required"
+                LOGGER.warning("Blink session could not be restored: %s", exc)
+        finally:
+            # Refresh tokens are single use. Losing the new one loses the login.
+            if blink.auth.refresh_token and blink.auth.refresh_token != saved_token:
+                await self._persist(blink)
 
     def _new_blink(self, login_data: dict[str, Any]) -> Blink:
         if self.http is None:
@@ -117,28 +153,35 @@ class BlinkManager:
         )
 
     async def _refresh_loop(self) -> None:
+        unauthorized = 0
         while not self._closed:
             try:
                 await asyncio.sleep(REFRESH_SECONDS)
                 if self.state != "ready" or self.blink is None:
                     continue
                 await self.blink.refresh()
+                unauthorized = 0
+                self.last_error = None
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - keep the last good state
                 self.last_error = _short_error(exc)
                 LOGGER.warning("Blink refresh failed: %s", exc)
-                if "auth" in type(exc).__name__.lower() or "token" in str(exc).lower():
-                    self.state = "login_required"
+                if isinstance(exc, (UnauthorizedError, BlinkTwoFARequiredError)):
+                    unauthorized += 1
+                    if unauthorized >= MAX_UNAUTHORIZED:
+                        self.state = "login_required"
 
     def _token_refreshed(self) -> None:
         if self._closed:
             return
         with contextlib.suppress(RuntimeError):
-            asyncio.create_task(self._persist(), name="blink-persist-token")
+            self._persist_task = asyncio.create_task(
+                self._persist(), name="blink-persist-token"
+            )
 
-    async def _persist(self) -> None:
-        blink = self.blink
+    async def _persist(self, blink: Blink | None = None) -> None:
+        blink = blink or self.blink
         if blink is None:
             return
         data = dict(blink.auth.login_attributes)
@@ -176,10 +219,7 @@ class BlinkManager:
             self.last_error = None
             await self._discard_pending()
             try:
-                if self.http is None or self.http.closed:
-                    self.http = aiohttp.ClientSession(
-                        timeout=aiohttp.ClientTimeout(total=90, connect=20)
-                    )
+                self._ensure_http()
                 blink = self._new_blink({"username": email, "password": password})
                 self.pending = blink
                 ok = await asyncio.wait_for(blink.start(), timeout=75)
@@ -253,7 +293,8 @@ class BlinkManager:
         if previous == "ready" and self.blink is not None:
             self.state = "ready"
             return
-        self.state = "login_required"
+        # initialize() is still retrying the saved login; let it carry on.
+        self.state = "starting" if previous == "starting" else "login_required"
 
     async def _discard_pending(self) -> None:
         self.pending = None

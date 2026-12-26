@@ -22,7 +22,7 @@
     <div class="atmosphere-grid"></div>
     <div class="atmosphere-noise"></div>
     <div class="edge-code edge-code-left">SYS/04&nbsp;&nbsp;OPTICAL&nbsp;RELAY&nbsp;&nbsp;//&nbsp;&nbsp;LAN</div>
-    <div class="edge-code edge-code-right">NO CLOUD RECORDING&nbsp;&nbsp;//&nbsp;&nbsp;LOCAL ONLY</div>
+    <div class="edge-code edge-code-right">NOT RECORDED&nbsp;&nbsp;//&nbsp;&nbsp;LOCAL BRIDGE</div>
   </div>
 
   <!-- ---------------------------------------------------------------- HOME -->
@@ -50,9 +50,9 @@
 
     <section class="hero">
       <div class="hero-copy">
-        <p class="kicker"><span class="kicker-index">00</span><span id="channelCount">TWO CHANNELS</span><span class="kicker-rule"></span><span>HOME / LIVE</span></p>
+        <p class="kicker"><span class="kicker-index">00</span><span id="channelCount">CHANNELS</span><span class="kicker-rule"></span><span>HOME / LIVE</span></p>
         <h1>SECURITY<br><em>— LIVE</em></h1>
-        <p class="hero-note" id="heroNote">The house is quiet. Pick a channel to open a direct, encrypted live view.</p>
+        <p class="hero-note" id="heroNote">The house is quiet. Pick a channel to open its live view.</p>
       </div>
 
       <aside class="hero-side" aria-label="System summary">
@@ -62,7 +62,7 @@
         <div class="side-signal" aria-hidden="true">
           <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
         </div>
-        <p class="side-note">Audio + video are remuxed locally. Nothing leaves this LAN.</p>
+        <p class="side-note">The bridge remuxes audio and video on this LAN and records nothing.</p>
       </aside>
     </section>
 
@@ -76,9 +76,10 @@
       <div class="remote-hints">
         <span><kbd>←</kbd><kbd>→</kbd> SELECT</span>
         <span><kbd>OK</kbd> GO LIVE</span>
+        <span><kbd>1</kbd>–<kbd>9</kbd> JUMP</span>
         <span><kbd>RED</kbd> SETTINGS</span>
       </div>
-      <div class="foot-mark"><span id="footCameraCount">0 CAMERAS</span><span class="foot-sep">/</span><span>MONOKAI PRO</span><span class="foot-sep">/</span><span id="footVersion">v1.1.0</span></div>
+      <div class="foot-mark"><span id="footCameraCount">0 CAMERAS</span><span class="foot-sep">/</span><span>MONOKAI PRO</span><span class="foot-sep">/</span><span id="footVersion">v1.1.2</span></div>
     </footer>
   </main>
 
@@ -136,7 +137,7 @@
   <!-- ---------------------------------------------------------------- BOOT -->
   <section id="boot" class="view state-screen" aria-label="Connecting to bridge">
     <div class="state-inner">
-      <p class="state-kicker">BLINK / LIVE <span id="bootVersion">v1.1.0</span></p>
+      <p class="state-kicker">BLINK / LIVE <span id="bootVersion">v1.1.2</span></p>
       <h1 class="state-title">FINDING<br><em>THE BRIDGE.</em></h1>
       <div class="boot-track"><i></i></div>
       <p id="bootMessage" class="state-message">Contacting the local relay at <b id="bootAddress">—</b>.</p>
@@ -154,7 +155,7 @@
         <span class="radar-label label-top">ACQUIRING RELAY</span>
         <span class="radar-label label-bottom">LAN / 8099</span>
       </div>
-      <p class="visual-caption">LOCAL ONLY <span>/</span> NO CLOUD HOP</p>
+      <p class="visual-caption">LOCAL BRIDGE <span>/</span> NOT RECORDED</p>
     </div>
   </section>
 
@@ -192,11 +193,11 @@
     <div class="state-inner">
       <p class="state-kicker">BRIDGE ONLINE / ACCOUNT MISSING</p>
       <h1 class="state-title">LINK YOUR<br><em>BLINK ACCOUNT.</em></h1>
-      <p class="state-message">The bridge is running. Open this address on your phone or computer, sign in once, and enter Blink's email code.</p>
+      <p class="state-message">The bridge is running. Scan the code with your phone, or open this address on a computer. Sign in once, and enter Blink's email code.</p>
       <div class="address-card link-card">
         <span>PAIRING PAGE</span>
         <b id="setupUrl">—</b>
-        <small>Use the Blink account that owns the doorbell and outdoor camera.</small>
+        <small>Use the Blink account that owns the cameras.</small>
       </div>
       <ol class="link-steps">
         <li><b>01</b> Open the pairing page on a device on this LAN.</li>
@@ -208,6 +209,10 @@
         <button id="linkSettings" class="action-ghost" type="button">BRIDGE SETTINGS</button>
       </div>
       <p class="state-foot" id="linkDetail">Blink may occasionally require a new code. The bridge never stores your password.</p>
+    </div>
+    <div class="link-qr">
+      <img id="linkQr" alt="QR code for the pairing page">
+      <span>SCAN TO PAIR</span>
     </div>
     <div class="state-visual is-link" aria-hidden="true">
       <div class="radar">

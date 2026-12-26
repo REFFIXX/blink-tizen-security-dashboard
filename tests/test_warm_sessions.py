@@ -16,17 +16,24 @@ from backend.ts import TsManager
 
 
 class IdleStream:
-    def __init__(self) -> None:
-        self.url = "tcp://127.0.0.1:9"
+    """A relay that accepts players and never sends anything."""
 
     async def start(self, host: str, port: int) -> None:
-        return None
+        self.server = await asyncio.start_server(self._hold, host, port)
+
+    async def _hold(self, reader, writer) -> None:
+        await reader.read()
+        writer.close()
+
+    @property
+    def url(self) -> str:
+        return "tcp://127.0.0.1:%d" % self.server.sockets[0].getsockname()[1]
 
     async def feed(self) -> None:
         await asyncio.Future()
 
     def stop(self) -> None:
-        return None
+        self.server.close()
 
 
 class FakeCamera:

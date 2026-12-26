@@ -20,17 +20,19 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .sessions import RelayManager, RelaySession
+
 LOGGER = logging.getLogger(__name__)
 
 FIRST_SEGMENT_TIMEOUT = 45.0
 IDLE_STOP_SECONDS = 30.0
 MAX_SEGMENT_FILES = 6
-SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,64}\Z")
 SEGMENT_RE = re.compile(r"seg\d{5}\.ts\Z")
 
 
-class HlsSession:
+class HlsSession(RelaySession):
     def __init__(self, camera, manager: "HlsManager", audio_track: int, max_seconds: int):
+        super().__init__()
         self.camera = camera
         self.manager = manager
         self.audio_track = 1 if audio_track else 0
@@ -44,11 +46,9 @@ class HlsSession:
         self.monitor_task: asyncio.Task | None = None
         self.liveness_task: asyncio.Task | None = None
         self.watchdog_task: asyncio.Task | None = None
-        self.finished = False
         self.last_error: str | None = None
         self.last_touch = time.monotonic()
-        self._stop_lock = asyncio.Lock()
-        self._stopping = False
+        self._stderr_task: asyncio.Task | None = None
         self._stderr_tail: list[str] = []
 
     @property
@@ -58,28 +58,31 @@ class HlsSession:
     def touch(self) -> None:
         self.last_touch = time.monotonic()
 
-    async def start(self) -> None:
-        try:
-            self.stream = await asyncio.wait_for(
-                self.camera.init_livestream(), timeout=45.0
-            )
-            await self.stream.start("127.0.0.1", 0)
-            self.feed_task = asyncio.create_task(
-                self.stream.feed(), name="blink-hls-relay"
-            )
-            await self._start_ffmpeg()
-            await self._wait_first_segment()
-            self.touch()
-            self.liveness_task = asyncio.create_task(
-                self._liveness_loop(), name="blink-hls-liveness"
-            )
-            self.watchdog_task = asyncio.create_task(
-                self._watchdog(), name="blink-hls-watchdog"
-            )
-            LOGGER.info("HLS live ready for %s in %s", self.camera.name, self.id)
-        except Exception:
-            await self.stop("HLS start failed.")
-            raise
+    async def _open(self) -> None:
+        self.stream = await asyncio.wait_for(
+            self.camera.init_livestream(), timeout=45.0
+        )
+        await self.stream.start("127.0.0.1", 0)
+        self.feed_task = asyncio.create_task(
+            self.stream.feed(), name="blink-hls-relay"
+        )
+        self.feed_task.add_done_callback(self._feed_finished)
+        await self._start_ffmpeg()
+        await self._wait_first_segment()
+        self.touch()
+        self.liveness_task = asyncio.create_task(
+            self._liveness_loop(), name="blink-hls-liveness"
+        )
+        self.watchdog_task = asyncio.create_task(
+            self._watchdog(), name="blink-hls-watchdog"
+        )
+        LOGGER.info("HLS live ready for %s", self.camera.name)
+
+    def _feed_finished(self, task: asyncio.Task) -> None:
+        """Fail the start at once when Blink refuses the relay."""
+
+        if not task.cancelled() and task.exception() is not None:
+            self.last_error = str(task.exception()) or "Blink refused the live view."
 
     async def _start_ffmpeg(self) -> None:
         ffmpeg = shutil.which("ffmpeg")
@@ -137,7 +140,7 @@ class HlsSession:
             stderr=asyncio.subprocess.PIPE,
         )
         assert self.ffmpeg.stderr is not None
-        asyncio.create_task(self._drain_stderr(self.ffmpeg.stderr))
+        self._stderr_task = asyncio.create_task(self._drain_stderr(self.ffmpeg.stderr))
         self.monitor_task = asyncio.create_task(
             self._monitor(), name="blink-hls-ffmpeg-monitor"
         )
@@ -182,7 +185,7 @@ class HlsSession:
                     text = self.playlist.read_text(encoding="utf-8", errors="replace")
                     if "#EXTINF" in text:
                         return
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.1)
         if self.last_error:
             raise RuntimeError(self.last_error)
         raise RuntimeError("The camera woke up but did not produce an HLS segment.")
@@ -204,18 +207,13 @@ class HlsSession:
         except asyncio.CancelledError:
             pass
 
-    async def stop(self, reason: str) -> None:
-        async with self._stop_lock:
-            if self._stopping:
-                return
-            self._stopping = True
+    async def _cleanup(self) -> None:
         for task in (self.liveness_task, self.watchdog_task):
-            if task and not task.done():
+            if task and not task.done() and task is not asyncio.current_task():
                 task.cancel()
         if self.feed_task and not self.feed_task.done():
             self.feed_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait_for(asyncio.shield(self.feed_task), timeout=2.0)
+            await asyncio.wait({self.feed_task}, timeout=2.0)
         if self.stream is not None:
             with contextlib.suppress(Exception):
                 self.stream.stop()
@@ -231,75 +229,19 @@ class HlsSession:
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(proc.wait(), timeout=2.0)
         shutil.rmtree(self.dir, ignore_errors=True)
-        self.finished = True
-        self.manager.forget(self)
-        LOGGER.info("HLS live stopped for %s: %s", self.camera.name, reason)
 
 
-class HlsManager:
-    def __init__(self, camera_lookup, max_seconds: int = 285):
-        self._camera_lookup = camera_lookup
-        self._max_seconds = max_seconds
-        self._sessions: dict[str, HlsSession] = {}
-        self._lock = asyncio.Lock()
-
-    def _reusable(self, camera_id: str, audio_track: int) -> HlsSession | None:
-        """Find a live rendition by camera, not by the unguessable session id."""
-
-        want = 1 if audio_track else 0
-        for session in self._sessions.values():
-            if session.finished or session._stopping or session.last_error:
-                continue
-            if str(session.camera.camera_id) != str(camera_id):
-                continue
-            if session.audio_track != want:
-                continue
-            return session
-        return None
+class HlsManager(RelayManager):
+    @staticmethod
+    def _key(session: HlsSession) -> tuple:
+        return (str(session.camera.camera_id), session.audio_track)
 
     async def get_or_create(self, camera_id: str, audio_track: int = 0) -> HlsSession:
-        async with self._lock:
-            existing = self._reusable(camera_id, audio_track)
-            if existing is not None:
-                existing.touch()
-                return existing
-            for session in list(self._sessions.values()):
-                await session.stop("Switched to another camera.")
-            self._sessions.clear()
-            camera = self._camera_lookup(camera_id)
-            if camera is None:
-                raise KeyError("Unknown camera")
-            session = HlsSession(
-                camera, self, 1 if audio_track else 0, self._max_seconds
-            )
-            self._sessions[session.id] = session
-            try:
-                await session.start()
-            except Exception:
-                self._sessions.pop(session.id, None)
-                raise
-            return session
-
-    def get(self, session_id: str) -> HlsSession | None:
-        session = self._sessions.get(session_id)
-        if session is None or session.finished:
-            return None
-        return session
-
-    def forget(self, session: HlsSession) -> None:
-        self._sessions.pop(session.id, None)
-
-    async def stop_camera(self, camera_id: str) -> bool:
-        for session in list(self._sessions.values()):
-            if str(session.camera.camera_id) == str(camera_id):
-                await session.stop("Stopped from the app.")
-                return True
-        return False
-
-    async def close(self) -> None:
-        for session in list(self._sessions.values()):
-            await session.stop("Bridge shutting down.")
-        self._sessions.clear()
+        track = 1 if audio_track else 0
+        return await self._acquire(
+            (str(camera_id), track),
+            lambda camera: HlsSession(camera, self, track, self._max_seconds),
+        )
 
     def active(self) -> dict[str, str]:
         return {"hls:" + key: "running" for key in self._sessions}
@@ -313,14 +255,14 @@ async def serve_hls(request: web.Request, session: HlsSession) -> web.StreamResp
     if session.dir.resolve() not in path.parents or not path.is_file():
         raise web.HTTPNotFound()
     session.touch()
-    if filename.endswith(".m3u8"):
-        return web.Response(
-            body=path.read_bytes(),
-            content_type="application/vnd.apple.mpegurl",
-            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
-        )
+    try:
+        body = path.read_bytes()
+    except FileNotFoundError:  # ffmpeg rotated the segment away
+        raise web.HTTPNotFound() from None
     return web.Response(
-        body=path.read_bytes(),
-        content_type="video/mp2t",
+        body=body,
+        content_type="application/vnd.apple.mpegurl"
+        if filename.endswith(".m3u8")
+        else "video/mp2t",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )

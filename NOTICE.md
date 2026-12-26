@@ -35,6 +35,12 @@ Tizen. “Blink” is a trademark of Immedia Semiconductor, Inc. / Amazon.
 - Protocol documentation for the IMMIS authentication frame, keep-alives and
   command polling.
 
+### segno
+
+- <https://github.com/heuer/segno>
+- BSD 3-Clause License
+- Python dependency that draws the pairing QR code. Not vendored.
+
 ### Apps2Samsung
 
 - <https://github.com/Apps2Samsung/Apps2Samsung>

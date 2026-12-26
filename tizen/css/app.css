@@ -534,8 +534,48 @@ code {
   min-height: 0;
 }
 
+/* Three or more cameras: three columns, and rows that scroll with the focus. */
+.channel-grid.is-dense {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: none;
+  /* Room for the focus ring, which the scroll clipping would otherwise cut. */
+  margin-right: -6px;
+  margin-left: -6px;
+  padding: 6px;
+  width: auto;
+  flex-basis: auto;
+  overflow: hidden;
+}
+
+.is-compact .channel-grid.is-dense {
+  flex: 1 1 0;
+}
+
+.is-dense .channel:nth-child(2) {
+  margin-top: 0;
+}
+
+.is-dense .channel-name {
+  font-size: 1.5vw;
+}
+
+.is-dense .channel-index {
+  font-size: 4.4vw;
+}
+
+/* Two rows need the height the headline used. */
+.is-compact .hero h1,
+.is-compact .hero-note,
+.is-compact .hero-side {
+  display: none;
+}
+
+.is-compact .kicker {
+  margin-bottom: 0;
+}
+
 .channel-skeleton {
-  grid-column: 1 / span 2;
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 1.2vw;
@@ -1666,6 +1706,34 @@ code {
   color: var(--dim);
   font-size: 0.64vw;
   line-height: 1.6;
+}
+
+.link-qr {
+  position: absolute;
+  top: 50%;
+  right: 9vw;
+  z-index: 2;
+  display: none;
+  width: 19vw;
+  color: var(--muted);
+  font-size: 0.72vw;
+  letter-spacing: 0.24em;
+  text-align: center;
+  transform: translateY(-50%);
+}
+
+.link-qr img {
+  display: block;
+  width: 100%;
+  margin-bottom: 1.6vh;
+}
+
+.has-qr .link-qr {
+  display: block;
+}
+
+.has-qr .state-visual {
+  display: none;
 }
 
 .link-card {

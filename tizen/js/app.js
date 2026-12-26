@@ -20,6 +20,11 @@
   var KEY_BRIDGE = "blinkLive.bridge";
   var KEY_TOKEN = "blinkLive.token";
   var KEY_AUDIO = "blinkLive.audioTrack";
+  var KEY_CAMERA = "blinkLive.lastCamera";
+  // A session that played this long was healthy; its end is Blink's time limit.
+  var HEALTHY_MS = 30000;
+  var AVPLAY_PREPARE_MS = 30000;
+  var AVPLAY_STALL_MS = 20000;
   var MAX_LIVE_SECONDS = 285;
   var LIVE_LIMIT_LABEL = "05:00";
 
@@ -27,6 +32,7 @@
     activeView: "boot",
     health: null,
     cameras: [],
+    camerasKey: "",
     selected: 0,
     viewerCamera: null,
     viewerIndex: 0,
@@ -50,6 +56,9 @@
     objectUrl: null,
     reconnectTimer: null,
     connectTimer: null,
+    stallTimer: null,
+    buffering: false,
+    liveSince: 0,
     viewerTimer: null,
     streamStartedAt: 0,
     autoRetries: 0,
@@ -108,6 +117,7 @@
 
     el.setupUrl = $("setupUrl");
     el.linkEmail = $("linkEmail");
+    el.linkQr = $("linkQr");
     el.linkDetail = $("linkDetail");
     el.linkRetry = $("linkRetry");
     el.linkSettings = $("linkSettings");
@@ -382,9 +392,11 @@
     if (mm.length < 2) {
       mm = "0" + mm;
     }
-    if (el.clock) {
-      el.clock.textContent = hh + ":" + mm;
+    // Ticks every second but changes once a minute; do not repaint for nothing.
+    if (!el.clock || el.clock.textContent === hh + ":" + mm) {
+      return;
     }
+    el.clock.textContent = hh + ":" + mm;
     if (el.date) {
       var days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
       var months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
@@ -551,6 +563,17 @@
         ? blink.last_error
         : "Blink may occasionally require a new code. The bridge never stores your password.";
     }
+    if (el.linkQr) {
+      el.linkQr.onload = function () {
+        el.link.classList.add("has-qr");
+      };
+      el.linkQr.onerror = function () {
+        // A bridge older than 1.1.2 has no QR code. The address is still there.
+        el.link.classList.remove("has-qr");
+      };
+      el.linkQr.src = settings.bridge + "/api/setup-qr.svg?base=" + encodeURIComponent(settings.bridge) +
+        (settings.token ? "&token=" + encodeURIComponent(settings.token) : "");
+    }
     updateHeader(health);
     showView("link");
   }
@@ -568,10 +591,31 @@
     return settings.bridge + camera.thumbnail_path + (query.length ? "?" + query.join("&") : "");
   }
 
+  function setCameras(cameras) {
+    var current = state.cameras[state.selected];
+    var wanted = current ? current.id : readStored(KEY_CAMERA);
+    state.cameras = cameras;
+    state.selected = Math.max(0, Math.min(state.selected, cameras.length - 1));
+    for (var i = 0; i < cameras.length; i += 1) {
+      if (String(cameras[i].id) === String(wanted)) {
+        state.selected = i;
+      }
+    }
+  }
+
   function renderChannels() {
     if (!el.channelGrid) {
       return;
     }
+    // The home screen polls. Rebuilding an identical grid drops focus and
+    // decodes every thumbnail again on a slow TV.
+    var key = settings.bridge + JSON.stringify(state.cameras);
+    if (key === state.camerasKey) {
+      return;
+    }
+    state.camerasKey = key;
+    el.channelGrid.classList.toggle("is-dense", state.cameras.length > 2);
+    el.home.classList.toggle("is-compact", state.cameras.length > 3);
     el.channelGrid.innerHTML = "";
     if (!state.cameras.length) {
       var empty = document.createElement("div");
@@ -662,7 +706,7 @@
 
     var quality = document.createElement("span");
     quality.className = "channel-quality";
-    quality.textContent = "2K / H.264 + AAC";
+    quality.textContent = /2K/i.test(camera.model || "") ? "2K" : "HD";
     frame.appendChild(quality);
 
     var last = document.createElement("span");
@@ -712,6 +756,13 @@
       }
       meta.appendChild(batteryB);
     }
+    if (typeof camera.wifi_bars === "number" && camera.wifi_bars <= 1) {
+      meta.appendChild(document.createTextNode("  ·  "));
+      var wifiB = document.createElement("b");
+      wifiB.className = "warn";
+      wifiB.textContent = "WEAK WI-FI";
+      meta.appendChild(wifiB);
+    }
     if (typeof camera.temperature_c === "number") {
       meta.appendChild(document.createTextNode("  ·  " + camera.temperature_c + "°C"));
     }
@@ -747,6 +798,26 @@
         nodes[state.selected].focus();
       }
     }
+    revealChannel(nodes);
+  }
+
+  function channelColumns() {
+    return state.cameras.length > 2 ? 3 : 2;
+  }
+
+  function revealChannel(nodes) {
+    // Only a grid with more rows than the screen fits ever scrolls.
+    var node = nodes[state.selected];
+    var grid = el.channelGrid;
+    var first = nodes[0].offsetTop;
+    var top = node.offsetTop - first;
+    if (state.selected < channelColumns()) {
+      grid.scrollTop = 0;
+    } else if (top < grid.scrollTop) {
+      grid.scrollTop = top;
+    } else if (top + node.offsetHeight + 12 > grid.scrollTop + grid.clientHeight) {
+      grid.scrollTop = top + node.offsetHeight + 12 - grid.clientHeight;
+    }
   }
 
   function setFocus(index, shouldFocus) {
@@ -766,6 +837,26 @@
     }
     var count = state.cameras.length;
     var next = (state.selected + delta + count) % count;
+    focusChannel(next, true);
+  }
+
+  function moveHomeRow(direction) {
+    var columns = channelColumns();
+    var last = state.cameras.length - 1;
+    if (last < columns) {
+      moveHomeFocus(direction);
+      return;
+    }
+    var next = state.selected + direction * columns;
+    if (next < 0) {
+      return;
+    }
+    if (next > last) {
+      if (Math.floor(state.selected / columns) === Math.floor(last / columns)) {
+        return;
+      }
+      next = last;
+    }
     focusChannel(next, true);
   }
 
@@ -814,9 +905,11 @@
         if (seq !== state.checkSeq) {
           return;
         }
-        state.cameras = data.cameras || [];
-        renderChannels();
+        setCameras(data.cameras || []);
+        // Show first: a hidden grid cannot take focus or be measured.
         showView("home");
+        state.camerasKey = "";
+        renderChannels();
         updateHeader(health);
         if (!state.cameras.length) {
           showToast("The bridge is linked, but Blink reported no cameras.");
@@ -850,7 +943,14 @@
       return;
     }
     state.quietRefreshing = true;
+    // The answer can land after the user opened a camera. Leave them there.
+    function left() {
+      return state.settingsOpen || state.activeView !== "home";
+    }
     api("/api/health").then(function (health) {
+      if (left()) {
+        return null;
+      }
       state.health = health;
       updateHeader(health);
       if (!health.blink || !health.blink.ready) {
@@ -858,10 +958,11 @@
         return null;
       }
       return api("/api/cameras").then(function (data) {
-        var previous = state.selected;
-        state.cameras = data.cameras || [];
+        if (left()) {
+          return;
+        }
+        setCameras(data.cameras || []);
         renderChannels();
-        focusChannel(Math.min(previous, Math.max(0, state.cameras.length - 1)), true);
       });
     }).catch(function () {
       /* Keep the last good home screen; a later poll can recover. */
@@ -881,6 +982,7 @@
     state.viewerIndex = index;
     state.autoRetries = 0;
     state.closingViewer = false;
+    writeStored(KEY_CAMERA, String(state.viewerCamera.id));
     updateViewerChrome(state.viewerCamera);
     showView("viewer");
     loadViewerCamera();
@@ -914,8 +1016,11 @@
     state.audioBlocked = false;
     state.streamStartedAt = 0;
     state.playerMode = hasAvPlay() ? "avplay" : "mse";
-    state.playerProtocol = "ts";
+    // Raw TS carries both audio tracks and the TV always plays the first one.
+    // Only HLS can deliver channel 2.
+    state.playerProtocol = settings.audioTrack === 1 ? "hls" : "ts";
     state.tsFallback = false;
+    state.liveSince = 0;
     el.viewerError.hidden = true;
     el.viewerLoader.hidden = false;
     el.viewer.classList.remove("is-live");
@@ -1064,6 +1169,7 @@
     }
     var camera = state.viewerCamera;
     var token = ++state.streamToken;
+    var protocol = state.playerProtocol;
     if (!isReconnect) {
       state.autoRetries = 0;
     }
@@ -1087,7 +1193,6 @@
       "Opening the TV's native " + (protocol === "ts" ? "MPEG-TS" : "HLS") + " player."
     );
     updateAudioUI();
-    var protocol = state.playerProtocol;
     var endpoint = protocol === "ts" ? "/ts" : "/hls";
     api("/api/live/" + encodeURIComponent(camera.id) + endpoint, {
       method: "POST",
@@ -1106,6 +1211,11 @@
       if (token !== state.streamToken) {
         return;
       }
+      if (err.status === 409) {
+        // Another TV or browser took Blink's only live view. Do not take it back.
+        showViewerError(err.message, true);
+        return;
+      }
       if (protocol === "ts" && !state.tsFallback) {
         state.tsFallback = true;
         state.playerProtocol = "hls";
@@ -1114,6 +1224,15 @@
       }
       showViewerError(err.message || "Could not start the TV's live player.", true);
     });
+  }
+
+  function armStallTimer(token, delay, onStall) {
+    clearTimeout(state.stallTimer);
+    state.stallTimer = window.setTimeout(function () {
+      if (token === state.streamToken && state.activeView === "viewer") {
+        onStall();
+      }
+    }, delay);
   }
 
   function handleAvPlayFailure(message) {
@@ -1188,7 +1307,15 @@
       player.setListener({
         onbufferingstart: function () {
           if (token === state.streamToken) {
+            state.buffering = true;
             setViewerState("waking", "BUFFERING");
+            armStallTimer(token, AVPLAY_STALL_MS, function () {
+              if (el.viewer.classList.contains("is-live")) {
+                scheduleReconnect("The live view stalled. Reconnecting…");
+              } else {
+                handleAvPlayFailure("The TV received no picture from the camera.");
+              }
+            });
           }
         },
         onbufferingprogress: function () {
@@ -1224,6 +1351,9 @@
       handleAvPlayFailure("AVPlay open failed: " + openErr.message);
       return;
     }
+    armStallTimer(token, AVPLAY_PREPARE_MS, function () {
+      handleAvPlayFailure("The TV received no picture from the camera.");
+    });
     player.prepareAsync(function () {
       if (token !== state.streamToken || state.activeView !== "viewer") {
         return;
@@ -1247,12 +1377,19 @@
       return;
     }
     if (el.viewer.classList.contains("is-live")) {
+      if (state.buffering) {
+        state.buffering = false;
+        clearTimeout(state.stallTimer);
+        setViewerState("live", "LIVE");
+      }
       return;
     }
+    clearTimeout(state.stallTimer);
+    state.buffering = false;
+    state.liveSince = Date.now();
     state.connecting = false;
     state.audioAvailable = true;
     state.audioOn = true;
-    state.autoRetries = 0;
     el.viewer.classList.remove("has-poster");
     el.viewer.classList.add("is-live");
     el.viewerError.hidden = true;
@@ -1274,6 +1411,8 @@
         /* already closed */
       }
     }
+    clearTimeout(state.stallTimer);
+    state.buffering = false;
     state.avplayStarted = false;
     state.avplaySessionId = null;
     el.viewer.classList.remove("is-avplay");
@@ -1627,6 +1766,10 @@
     if (state.activeView !== "viewer" || state.closingViewer) {
       return;
     }
+    if (state.liveSince && Date.now() - state.liveSince > HEALTHY_MS) {
+      state.autoRetries = 0;
+    }
+    state.liveSince = 0;
     state.autoRetries += 1;
     if (state.autoRetries > 4) {
       showViewerError(reason || "The live view could not be restored.", true);
@@ -1739,7 +1882,9 @@
     var next = (state.viewerIndex + delta + count) % count;
     state.viewerIndex = next;
     state.viewerCamera = state.cameras[next];
+    state.selected = next;
     state.autoRetries = 0;
+    writeStored(KEY_CAMERA, String(state.viewerCamera.id));
     updateViewerChrome(state.viewerCamera);
     loadViewerCamera();
     showToast("CH " + pad2(next + 1) + " / " + (state.viewerCamera.display_name || state.viewerCamera.name));
@@ -1880,6 +2025,17 @@
     return !!node && (node.tagName === "INPUT" || node.tagName === "TEXTAREA" || node.tagName === "SELECT");
   }
 
+  function digitKey(key) {
+    if (key >= 49 && key <= 57) {
+      return key - 48;
+    }
+    return key >= 97 && key <= 105 ? key - 96 : 0;
+  }
+
+  function channelStep(key) {
+    return key === 427 || key === 33 ? 1 : key === 428 || key === 34 ? -1 : 0;
+  }
+
   function handleSettingsKeys(event, key, back) {
     if (back) {
       event.preventDefault();
@@ -1947,6 +2103,19 @@
         switchViewerCamera(key === 39 ? 1 : -1);
         return;
       }
+      if (channelStep(key)) {
+        event.preventDefault();
+        switchViewerCamera(channelStep(key));
+        return;
+      }
+      if (digitKey(key)) {
+        event.preventDefault();
+        var target = digitKey(key) - 1;
+        if (state.cameras[target] && target !== state.viewerIndex) {
+          switchViewerCamera(target - state.viewerIndex);
+        }
+        return;
+      }
       if (key === 403) {
         event.preventDefault();
         openSettings();
@@ -1955,14 +2124,24 @@
     }
 
     if (state.activeView === "home") {
-      if (key === 37 || key === 38) {
+      if (key === 37 || key === 39) {
         event.preventDefault();
-        moveHomeFocus(-1);
+        moveHomeFocus(key === 39 ? 1 : -1);
         return;
       }
-      if (key === 39 || key === 40) {
+      if (key === 38 || key === 40) {
         event.preventDefault();
-        moveHomeFocus(1);
+        moveHomeRow(key === 40 ? 1 : -1);
+        return;
+      }
+      if (channelStep(key)) {
+        event.preventDefault();
+        moveHomeFocus(channelStep(key));
+        return;
+      }
+      if (digitKey(key)) {
+        event.preventDefault();
+        openViewer(digitKey(key) - 1);
         return;
       }
       if (key === 13) {
@@ -2041,7 +2220,10 @@
     if (typeof tizen === "undefined" || !tizen.tvinputdevice) {
       return;
     }
-    var keys = ["ColorF0Red", "MediaPlayPause", "MediaPlay", "MediaPause"];
+    var keys = ["ColorF0Red", "MediaPlayPause", "MediaPlay", "MediaPause", "ChannelUp", "ChannelDown"];
+    for (var digit = 1; digit <= 9; digit += 1) {
+      keys.push(String(digit));
+    }
     var batchWorked = false;
     try {
       if (tizen.tvinputdevice.registerKeyBatch) {
@@ -2106,6 +2288,7 @@
 
     el.liveVideo.addEventListener("playing", function () {
       if (state.activeView === "viewer" && state.ms) {
+        state.liveSince = state.liveSince || Date.now();
         el.viewer.classList.remove("has-poster");
         el.viewer.classList.add("is-live");
         el.viewerError.hidden = true;

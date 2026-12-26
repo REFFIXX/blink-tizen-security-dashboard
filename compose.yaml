@@ -1,7 +1,7 @@
 services:
   blink-live:
     build: .
-    image: blink-live:1.1.0
+    image: blink-live:1.1.2
     container_name: blink-live
     restart: unless-stopped
     ports:

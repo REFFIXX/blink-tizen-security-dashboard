@@ -4,6 +4,9 @@ HLS is robust, but its live edge is one camera GOP behind (about four seconds
 for Blink).  AVPlay can also consume a chunked MPEG-TS HTTP stream, so this
 module exposes the relay's original TS directly.  The TV app tries this path
 first and transparently falls back to HLS if the firmware rejects it.
+
+A player that joins a relay that is already running gets the current GOP first,
+so reopening a camera shows a picture at once instead of after the next keyframe.
 """
 
 from __future__ import annotations
@@ -13,16 +16,19 @@ import contextlib
 import logging
 import secrets
 import urllib.parse
-from typing import Any
 
 from aiohttp import web
+
+from .mpegts import TsReplay
+from .sessions import RelayManager, RelaySession
 
 LOGGER = logging.getLogger(__name__)
 IDLE_STOP_SECONDS = 30.0
 
 
-class TsSession:
+class TsSession(RelaySession):
     def __init__(self, camera, manager: "TsManager", max_seconds: int):
+        super().__init__()
         self.camera = camera
         self.manager = manager
         self.max_seconds = max_seconds
@@ -33,10 +39,10 @@ class TsSession:
         self.liveness_task: asyncio.Task | None = None
         self.watchdog_task: asyncio.Task | None = None
         self.clients: set[asyncio.Queue] = set()
-        self.finished = False
         self.last_error: str | None = None
         self.last_touch = 0.0
-        self._stopping = False
+        self._replay = TsReplay()
+        self._ending: asyncio.Task | None = None
 
     @property
     def stream_url(self) -> str:
@@ -45,36 +51,57 @@ class TsSession:
     def touch(self) -> None:
         self.last_touch = asyncio.get_running_loop().time()
 
-    async def start(self) -> None:
-        try:
-            self.stream = await asyncio.wait_for(
-                self.camera.init_livestream(), timeout=45.0
-            )
-            await self.stream.start("127.0.0.1", 0)
-            self.feed_task = asyncio.create_task(
-                self.stream.feed(), name="blink-ts-relay"
-            )
-            self.last_touch = asyncio.get_running_loop().time()
-            self.liveness_task = asyncio.create_task(
-                self._liveness_loop(), name="blink-ts-liveness"
-            )
-            self.watchdog_task = asyncio.create_task(
-                self._watchdog(), name="blink-ts-watchdog"
-            )
-            LOGGER.info("Raw TS live ready for %s in %s", self.camera.name, self.id)
-        except Exception:
-            await self.stop("TS start failed.")
-            raise
+    async def _open(self) -> None:
+        self.stream = await asyncio.wait_for(
+            self.camera.init_livestream(), timeout=45.0
+        )
+        await self.stream.start("127.0.0.1", 0)
+        self.feed_task = asyncio.create_task(
+            self.stream.feed(), name="blink-ts-relay"
+        )
+        self.feed_task.add_done_callback(self._feed_finished)
+        # Read from the first byte. Blink's opening keyframe can arrive before the
+        # TV has opened the stream URL, and the next one is seconds away.
+        self.reader_task = asyncio.create_task(
+            self._read_relay(), name="blink-ts-reader"
+        )
+        self.touch()
+        self.liveness_task = asyncio.create_task(
+            self._liveness_loop(), name="blink-ts-liveness"
+        )
+        self.watchdog_task = asyncio.create_task(
+            self._watchdog(), name="blink-ts-watchdog"
+        )
+        LOGGER.info("Raw TS live ready for %s", self.camera.name)
+
+    def _feed_finished(self, task: asyncio.Task) -> None:
+        """End the session when Blink refuses the relay, so the TV is not left waiting."""
+
+        if task.cancelled() or self._stopping:
+            return
+        error = task.exception()
+        if error is None:
+            return  # the reader drains what is left and then stops the session
+        self.last_error = str(error) or "Blink refused the live view."
+        LOGGER.warning("Blink relay failed for %s: %s", self.camera.name, self.last_error)
+        self._ending = asyncio.create_task(self.stop(self.last_error))
 
     async def attach(self) -> asyncio.Queue:
         queue: asyncio.Queue = asyncio.Queue(maxsize=192)
+        replay = self._replay.snapshot()
+        if replay:
+            queue.put_nowait(replay)
         self.clients.add(queue)
         self.touch()
-        if self.reader_task is None or self.reader_task.done():
-            self.reader_task = asyncio.create_task(
-                self._read_relay(), name="blink-ts-reader"
-            )
         return queue
+
+    @staticmethod
+    def _end_queue(queue: asyncio.Queue) -> None:
+        """Make serve() return. A full queue has no room for the end marker."""
+
+        while not queue.empty():
+            queue.get_nowait()
+        queue.put_nowait(None)
 
     def detach(self, queue: asyncio.Queue) -> None:
         self.clients.discard(queue)
@@ -97,17 +124,20 @@ class TsSession:
                 chunk = await reader.read(65536)
                 if not chunk:
                     break
-                if not self.clients:
+                packets = self._replay.feed(chunk)
+                if not self.clients or not packets:
                     continue
                 self.touch()
-                dead = []
                 for queue in list(self.clients):
                     try:
-                        queue.put_nowait(chunk)
+                        queue.put_nowait(packets)
                     except asyncio.QueueFull:
-                        dead.append(queue)
-                for queue in dead:
-                    self.clients.discard(queue)
+                        LOGGER.warning(
+                            "A player fell behind on %s; closing it so it reconnects",
+                            self.camera.name,
+                        )
+                        self.clients.discard(queue)
+                        self._end_queue(queue)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -170,93 +200,32 @@ class TsSession:
                 await response.write_eof()
         return response
 
-    async def stop(self, reason: str = "Stopped.") -> None:
-        if self._stopping:
-            return
-        self._stopping = True
+    async def _cleanup(self) -> None:
         for task in (self.liveness_task, self.watchdog_task):
-            if task and not task.done():
+            if task and not task.done() and task is not asyncio.current_task():
                 task.cancel()
-        if self.feed_task and not self.feed_task.done():
-            self.feed_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait_for(asyncio.shield(self.feed_task), timeout=2.0)
-        current = asyncio.current_task()
-        if self.reader_task and not self.reader_task.done() and self.reader_task is not current:
-            self.reader_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait_for(asyncio.shield(self.reader_task), timeout=2.0)
+        for task in (self.feed_task, self.reader_task):
+            if task and not task.done() and task is not asyncio.current_task():
+                task.cancel()
+                await asyncio.wait({task}, timeout=2.0)
         if self.stream is not None:
             with contextlib.suppress(Exception):
                 self.stream.stop()
         for queue in list(self.clients):
-            with contextlib.suppress(asyncio.QueueFull):
-                queue.put_nowait(None)
+            self._end_queue(queue)
         self.clients.clear()
-        self.finished = True
-        self.manager.forget(self)
-        LOGGER.info("Raw TS live stopped for %s: %s", self.camera.name, reason)
 
 
-class TsManager:
-    def __init__(self, camera_lookup, max_seconds: int = 285):
-        self._camera_lookup = camera_lookup
-        self._max_seconds = max_seconds
-        self._sessions: dict[str, TsSession] = {}
-        self._lock = asyncio.Lock()
-
-    def _reusable(self, camera_id: str) -> TsSession | None:
-        """Find a live relay by camera, not by the unguessable session id."""
-
-        for session in self._sessions.values():
-            if session.finished or session._stopping or session.last_error:
-                continue
-            if str(session.camera.camera_id) != str(camera_id):
-                continue
-            return session
-        return None
+class TsManager(RelayManager):
+    @staticmethod
+    def _key(session: TsSession) -> tuple:
+        return (str(session.camera.camera_id),)
 
     async def get_or_create(self, camera_id: str) -> TsSession:
-        async with self._lock:
-            existing = self._reusable(camera_id)
-            if existing is not None:
-                existing.touch()
-                return existing
-            for session in list(self._sessions.values()):
-                await session.stop("Switched to another camera.")
-            self._sessions.clear()
-            camera = self._camera_lookup(camera_id)
-            if camera is None:
-                raise KeyError("Unknown camera")
-            session = TsSession(camera, self, self._max_seconds)
-            self._sessions[session.id] = session
-            try:
-                await session.start()
-            except Exception:
-                self._sessions.pop(session.id, None)
-                raise
-            return session
-
-    def get(self, session_id: str) -> TsSession | None:
-        session = self._sessions.get(session_id)
-        if session is None or session.finished:
-            return None
-        return session
-
-    def forget(self, session: TsSession) -> None:
-        self._sessions.pop(session.id, None)
-
-    async def stop_camera(self, camera_id: str) -> bool:
-        for session in list(self._sessions.values()):
-            if str(session.camera.camera_id) == str(camera_id):
-                await session.stop("Stopped from the app.")
-                return True
-        return False
-
-    async def close(self) -> None:
-        for session in list(self._sessions.values()):
-            await session.stop("Bridge shutting down.")
-        self._sessions.clear()
+        return await self._acquire(
+            (str(camera_id),),
+            lambda camera: TsSession(camera, self, self._max_seconds),
+        )
 
     def active(self) -> dict[str, str]:
         return {"ts:" + key: "running" for key in self._sessions}

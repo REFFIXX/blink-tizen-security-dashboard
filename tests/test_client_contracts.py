@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from backend.app import redact_log_text
+from backend.app import VERSION, redact_log_text
 from backend.setup_page import render_setup_page
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +47,15 @@ class ClientContractTests(unittest.TestCase):
         text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
         self.assertIn("BRIDGE_TOKEN: ${BRIDGE_TOKEN:-}", text)
         self.assertIn("BLINK_AUDIO: ${BLINK_AUDIO:-1}", text)
+
+    def test_every_version_string_matches_the_bridge(self) -> None:
+        for name, expected in {
+            "tizen/config.xml": f'version="{VERSION}"',
+            "tizen/index.html": f'id="footVersion">v{VERSION}<',
+            "compose.yaml": f"image: blink-live:{VERSION}",
+            "CHANGELOG.md": f"## {VERSION}",
+        }.items():
+            self.assertIn(expected, (ROOT / name).read_text(encoding="utf-8"), name)
 
 
 if __name__ == "__main__":

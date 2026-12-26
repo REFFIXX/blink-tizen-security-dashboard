@@ -28,7 +28,7 @@ SETUP_HTML = r"""<!doctype html>
   .wrap{position:relative;width:min(1060px,92vw);margin:0 auto;padding:52px 0 64px}
   .top{display:flex;align-items:center;justify-content:space-between;gap:24px;border-bottom:1px solid var(--line);padding-bottom:18px}
   .brand{display:flex;align-items:center;gap:14px}
-  .mark{width:34px;height:34px;display:grid;grid-template-columns:1fr 1fr;gap:3px;transform:rotate(45deg)}
+  .brand .mark{width:34px;height:34px;margin:0;display:grid;grid-template-columns:1fr 1fr;gap:3px;transform:rotate(45deg)}
   .mark i{background:var(--yellow);display:block}
   .mark i:nth-child(2){background:var(--red)}
   .mark i:nth-child(3){background:var(--violet)}
@@ -135,8 +135,8 @@ SETUP_HTML = r"""<!doctype html>
       <p class="eyebrow">How it works</p>
       <ol class="steps">
         <li><b>Sign in once</b>Password and 2FA are exchanged directly with Blink over TLS. Only a refresh token stays here.</li>
-        <li><b>Point the TV at this host</b>The app defaults to <span id="hostHint">this bridge</span>. Change it with the red key if your server moves.</li>
-        <li><b>Watch live</b>Select a camera with the remote. Video and camera audio are remuxed locally, never uploaded.</li>
+        <li><b>Point the TV at this host</b>Press the red key in the app and enter <span id="hostHint">this address</span>. The TV remembers it.</li>
+        <li><b>Watch live</b>Select a camera with the remote. Video comes from Blink, is repackaged here for the TV, and is never recorded.</li>
       </ol>
       <p class="eyebrow" style="margin-top:26px">Bridge address</p>
       <span class="url" id="bridgeUrl">…</span>
@@ -145,7 +145,7 @@ SETUP_HTML = r"""<!doctype html>
   </div>
 
   <footer class="foot">
-    <span>BLINK LIVE BRIDGE · <span id="version">v1.1.1</span></span>
+    <span>BLINK LIVE BRIDGE · <span id="version">v__VERSION__</span></span>
     <span>Not affiliated with Blink or Amazon.</span>
   </footer>
 </main>
@@ -207,7 +207,7 @@ SETUP_HTML = r"""<!doctype html>
   const refresh = async () => {
     try {
       const health = await api('/api/health');
-      $('version').textContent = health.version || 'v1.1.1';
+      $('version').textContent = 'v' + (health.version || '__VERSION__');
       $('healthDot').className = 'dot ' + (health.blink.ready ? 'ok' : 'bad');
       $('healthText').textContent = health.blink.ready ? 'BLINK LINKED' : 'BLINK NOT LINKED';
       if (health.blink.ready) {
@@ -293,5 +293,5 @@ SETUP_HTML = r"""<!doctype html>
 """
 
 
-def render_setup_page() -> str:
-    return SETUP_HTML
+def render_setup_page(version: str = "") -> str:
+    return SETUP_HTML.replace("__VERSION__", version)

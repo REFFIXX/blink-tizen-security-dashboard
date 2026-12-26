@@ -2,3 +2,4 @@
 # built and tested against; live-view support changes with Blink's API.
 blinkpy @ https://github.com/fronzbot/blinkpy/archive/2687c911a9ed124b466f1a111d0d8403bea70928.zip
 aiohttp==3.14.5
+segno==1.6.6

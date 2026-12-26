@@ -3,12 +3,15 @@
 Run from the repository root:
     python tools/mock_bridge.py
 Then open http://127.0.0.1:8098/app/ (it injects a localhost config.js).
+
+MOCK_CAMERAS=7 shows more cameras. MOCK_UNLINKED=1 shows the pairing screen.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import shutil
 import subprocess
 import sys
@@ -19,6 +22,7 @@ from aiohttp import web
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from backend.app import setup_qr_svg  # noqa: E402
 from backend.mp4_codec import describe_init  # noqa: E402
 
 TIZEN = ROOT / "tizen"
@@ -35,7 +39,7 @@ def ensure_demo_frames() -> None:
         return
     specs = [
         (FRONT, "testsrc2=size=1280x720:rate=1,eq=saturation=0.45:contrast=1.05"),
-        (GARDEN, "testsrc2=size=1280x720:rate=1,eq=saturation=0.28:contrast=1.1:hue=80"),
+        (GARDEN, "testsrc2=size=1280x720:rate=1,hue=h=80:s=0.4"),
     ]
     for path, video_filter in specs:
         if path.is_file():
@@ -89,6 +93,21 @@ CAMERAS = [
     },
 ]
 
+EXTRA_NAMES = ["Driveway", "Living Room", "Garage", "Back Gate", "Nursery", "Shed", "Hallway"]
+for number, extra in enumerate(EXTRA_NAMES, start=3):
+    CAMERAS.append(
+        {
+            **CAMERAS[(number + 1) % 2],
+            "id": str(number),
+            "name": extra,
+            "display_name": extra.upper(),
+            "kind": "camera",
+            "stream_path": f"/api/live/{number}",
+        }
+    )
+del CAMERAS[max(1, int(os.environ.get("MOCK_CAMERAS", "2"))) :]
+UNLINKED = os.environ.get("MOCK_UNLINKED", "") not in {"", "0"}
+
 
 async def health(request: web.Request) -> web.Response:
     return web.json_response(
@@ -96,10 +115,10 @@ async def health(request: web.Request) -> web.Response:
             "ok": True,
             "version": "mock",
             "blink": {
-                "state": "ready",
-                "ready": True,
+                "state": "login_required" if UNLINKED else "ready",
+                "ready": not UNLINKED,
                 "account": "p***@gmail.com",
-                "camera_count": 2,
+                "camera_count": len(CAMERAS),
                 "last_error": None,
             },
             "live": {},
@@ -113,6 +132,12 @@ async def cameras(request: web.Request) -> web.Response:
 
 async def setup(request: web.Request) -> web.Response:
     return web.Response(text="Mock bridge — no account setup required.", content_type="text/plain")
+
+
+async def setup_qr(request: web.Request) -> web.Response:
+    return web.Response(
+        body=setup_qr_svg(request.query.get("base", "")), content_type="image/svg+xml"
+    )
 
 
 async def thumbnail(request: web.Request) -> web.Response:
@@ -216,6 +241,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/live/{camera_id}", live_ws)
     app.router.add_get("/mock/thumb/{name}", thumbnail)
     app.router.add_get("/setup", setup)
+    app.router.add_get("/api/setup-qr.svg", setup_qr)
     app.router.add_get("/app/", index)
     app.router.add_get("/app/config.js", config_js)
     app.router.add_static("/app/", TIZEN, show_index=False)
