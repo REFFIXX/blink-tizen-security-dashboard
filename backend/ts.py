@@ -55,6 +55,7 @@ class TsSession(RelaySession):
         self.stream = await asyncio.wait_for(
             self.camera.init_livestream(), timeout=45.0
         )
+        self.mark("blink_answer_ms")
         await self.stream.start("127.0.0.1", 0)
         self.feed_task = asyncio.create_task(
             self.stream.feed(), name="blink-ts-relay"
@@ -125,6 +126,7 @@ class TsSession(RelaySession):
                 if not chunk:
                     break
                 packets = self._replay.feed(chunk)
+                self._note_progress()
                 if not self.clients or not packets:
                     continue
                 self.touch()
@@ -150,6 +152,20 @@ class TsSession(RelaySession):
                     await writer.wait_closed()
             if not self._stopping and not self.finished:
                 await self.stop("The raw TS relay ended.")
+
+    def _note_progress(self) -> None:
+        self.mark("first_video_ms")
+        if "keyframe_ms" in self.marks or not self._replay.ready:
+            return
+        self.mark("keyframe_ms")
+        LOGGER.info(
+            "Bridge start-up for %s: Blink answered %.1f s, first video %.1f s, keyframe %.1f s",
+            self.camera.name,
+            *(
+                self.marks[step] / 1000
+                for step in ("blink_answer_ms", "first_video_ms", "keyframe_ms")
+            ),
+        )
 
     async def _liveness_loop(self) -> None:
         try:

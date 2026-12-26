@@ -21,10 +21,20 @@
   var KEY_TOKEN = "blinkLive.token";
   var KEY_AUDIO = "blinkLive.audioTrack";
   var KEY_CAMERA = "blinkLive.lastCamera";
+  var KEY_BUFFER = "blinkLive.steadyUntil";
   // A session that played this long was healthy; its end is Blink's time limit.
   var HEALTHY_MS = 30000;
   var AVPLAY_PREPARE_MS = 30000;
   var AVPLAY_STALL_MS = 20000;
+  // Seconds of video AVPlay collects before it plays. Samsung documents a
+  // minimum of 4, so a TV may refuse the short ones: use the first it takes.
+  var BUFFER_FAST = [1, 2, 4];
+  var BUFFER_STEADY = [2, 4];
+  // This many stutters this close together move a camera to the steady buffer.
+  var STUTTER_LIMIT = 2;
+  var STUTTER_WINDOW_MS = 60000;
+  var STEADY_MS = 7 * 24 * 3600 * 1000;
+  var TIMING_REPORT_MS = 10000;
   var MAX_LIVE_SECONDS = 285;
   var LIVE_LIMIT_LABEL = "05:00";
 
@@ -58,6 +68,9 @@
     connectTimer: null,
     stallTimer: null,
     buffering: false,
+    timing: null,
+    timingTimer: null,
+    stutters: [],
     liveSince: 0,
     viewerTimer: null,
     streamStartedAt: 0,
@@ -1163,6 +1176,101 @@
     };
   }
 
+  /* -------------------------------------------------- buffer and start-up time */
+
+  function steadyCameras() {
+    try {
+      return JSON.parse(readStored(KEY_BUFFER)) || {};
+    } catch (err) {
+      return {};
+    }
+  }
+
+  function needsSteadyBuffer(cameraId) {
+    return Number(steadyCameras()[cameraId]) > Date.now();
+  }
+
+  function rememberSteadyBuffer(cameraId) {
+    var saved = steadyCameras();
+    var kept = {};
+    Object.keys(saved).forEach(function (id) {
+      if (Number(saved[id]) > Date.now()) {
+        kept[id] = saved[id];
+      }
+    });
+    kept[cameraId] = Date.now() + STEADY_MS;
+    writeStored(KEY_BUFFER, JSON.stringify(kept));
+  }
+
+  function setAvPlayBuffer(player, choices) {
+    for (var i = 0; i < choices.length; i += 1) {
+      try {
+        player.setBufferingParam("PLAYER_BUFFER_FOR_PLAY", "PLAYER_BUFFER_SIZE_IN_SECOND", choices[i]);
+        player.setBufferingParam("PLAYER_BUFFER_FOR_RESUME", "PLAYER_BUFFER_SIZE_IN_SECOND", choices[i]);
+        return choices[i];
+      } catch (err) {
+        /* this TV wants a longer buffer */
+      }
+    }
+    return null;
+  }
+
+  function markTiming(step) {
+    if (state.timing && state.timing[step] === null) {
+      state.timing[step] = Date.now() - state.timing.pressedAt;
+    }
+  }
+
+  function notePlaying() {
+    if (state.timing && state.timing.playing_ms === null) {
+      markTiming("playing_ms");
+      clearTimeout(state.timingTimer);
+      state.timingTimer = window.setTimeout(sendTiming, TIMING_REPORT_MS);
+    }
+  }
+
+  function sendTiming() {
+    var timing = state.timing;
+    clearTimeout(state.timingTimer);
+    if (!timing || timing.sent || timing.playing_ms === null) {
+      return;
+    }
+    timing.sent = true;
+    api("/api/live/" + encodeURIComponent(timing.cameraId) + "/timing", {
+      method: "POST",
+      body: JSON.stringify({
+        session_id: timing.sessionId,
+        bridge_ms: timing.bridge_ms,
+        ready_ms: timing.ready_ms,
+        playing_ms: timing.playing_ms,
+        buffer_s: timing.buffer_s,
+        stutters: timing.stutters
+      })
+    }).catch(function () {
+      /* An older bridge does not know this. */
+    });
+  }
+
+  // True when the camera was reopened with the steadier buffer.
+  function noteStutter() {
+    var timing = state.timing;
+    if (!timing || timing.playing_ms === null || state.buffering) {
+      return false; // still filling the first buffer, or already counted
+    }
+    var now = Date.now();
+    timing.stutters += 1;
+    state.stutters = state.stutters.filter(function (at) {
+      return now - at < STUTTER_WINDOW_MS;
+    });
+    state.stutters.push(now);
+    if (timing.buffer_s !== BUFFER_FAST[0] || state.stutters.length < STUTTER_LIMIT) {
+      return false;
+    }
+    rememberSteadyBuffer(timing.cameraId);
+    startAvPlay(true);
+    return true;
+  }
+
   function startAvPlay(isReconnect) {
     if (!state.viewerCamera || !hasAvPlay()) {
       return;
@@ -1176,6 +1284,18 @@
     stopAvPlay(false);
     closeWebSocket();
     destroyMediaSource();
+    state.stutters = [];
+    if (!isReconnect || !state.timing || state.timing.playing_ms !== null) {
+      state.timing = { pressedAt: Date.now() };
+    }
+    // Falling back to HLS keeps the clock running from the key press.
+    state.timing.cameraId = camera.id;
+    state.timing.sessionId = null;
+    state.timing.bridge_ms = null;
+    state.timing.ready_ms = null;
+    state.timing.playing_ms = null;
+    state.timing.buffer_s = null;
+    state.timing.stutters = 0;
     state.playerMode = "avplay";
     state.connecting = true;
     state.streamInfo = null;
@@ -1204,6 +1324,8 @@
       }
       state.avplayCameraId = camera.id;
       state.avplaySessionId = data.session_id;
+      state.timing.sessionId = data.session_id;
+      markTiming("bridge_ms");
       state.streamStartedAt = Date.now();
       startViewerTimer();
       openAvPlay(data.stream_url || data.playlist_url, token);
@@ -1273,23 +1395,10 @@
       } catch (displayErr) {
         /* older TV */
       }
-      try {
-        // The default AVPlay buffering target is deliberately conservative.
-        // Two seconds is enough on a LAN and removes several seconds of black
-        // screen before the doorbell picture appears.
-        player.setBufferingParam(
-          "PLAYER_BUFFER_FOR_PLAY",
-          "PLAYER_BUFFER_SIZE_IN_SECOND",
-          2
-        );
-        player.setBufferingParam(
-          "PLAYER_BUFFER_FOR_RESUME",
-          "PLAYER_BUFFER_SIZE_IN_SECOND",
-          2
-        );
-      } catch (bufferErr) {
-        /* older firmware */
-      }
+      state.timing.buffer_s = setAvPlayBuffer(
+        player,
+        needsSteadyBuffer(state.timing.cameraId) ? BUFFER_STEADY : BUFFER_FAST
+      );
       try {
         if (
           window.webapis.productinfo &&
@@ -1306,7 +1415,7 @@
       }
       player.setListener({
         onbufferingstart: function () {
-          if (token === state.streamToken) {
+          if (token === state.streamToken && !noteStutter()) {
             state.buffering = true;
             setViewerState("waking", "BUFFERING");
             armStallTimer(token, AVPLAY_STALL_MS, function () {
@@ -1328,6 +1437,7 @@
         },
         oncurrentplaytime: function () {
           if (token === state.streamToken) {
+            notePlaying();
             markAvPlayLive(token);
           }
         },
@@ -1359,6 +1469,7 @@
         return;
       }
       state.avplayStarted = true;
+      markTiming("ready_ms");
       try {
         player.play();
         markAvPlayLive(token);
@@ -1398,6 +1509,7 @@
   }
 
   function stopAvPlay(notifyServer) {
+    sendTiming();
     if (hasAvPlay()) {
       var player = window.webapis.avplay;
       try {

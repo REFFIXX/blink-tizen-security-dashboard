@@ -24,9 +24,10 @@ from .hls import HlsManager, serve_hls
 from .live import LiveManager
 from .sessions import SessionSuperseded
 from .setup_page import render_setup_page
+from .timing import StartLog
 from .ts import TsManager
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 LOGGER = logging.getLogger("blink_bridge")
 _TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s\"]+", re.IGNORECASE)
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,6 +72,7 @@ class Bridge:
         self.hls = HlsManager(self.manager.camera_lookup, self.max_live_seconds)
         self.ts = TsManager(self.manager.camera_lookup, self.max_live_seconds)
         self.wanted: tuple | None = None
+        self.starts = StartLog()
 
     async def claim(self, transport: str, camera_id: str, audio_track: int = 0) -> None:
         """Hang up the other transports. Blink serialises live views."""
@@ -273,6 +275,7 @@ async def doctor(request: web.Request) -> web.Response:
                 **bridge.ts.active(),
             },
             "last_live_error": bridge.live.last_error,
+            "last_start": bridge.starts.latest(),
         }
     )
 
@@ -377,6 +380,7 @@ async def hls_start(request: web.Request) -> web.Response:
             {"ok": False, "error": str(exc) or "Could not start HLS live view."},
             status=503,
         )
+    bridge.starts.begin(session, "hls")
     return web.json_response(
         {
             "ok": True,
@@ -419,6 +423,7 @@ async def ts_start(request: web.Request) -> web.Response:
             {"ok": False, "error": str(exc) or "Could not start raw TS."},
             status=503,
         )
+    bridge.starts.begin(session, "ts")
     return web.json_response(
         {
             "ok": True,
@@ -506,6 +511,15 @@ async def live_ws(request: web.Request) -> web.StreamResponse:
     return ws
 
 
+async def live_timing(request: web.Request) -> web.Response:
+    payload = await _json_object(request) or {}
+    if not _bridge().starts.report(payload.get("session_id"), payload):
+        return web.json_response(
+            {"ok": False, "error": "Unknown live view."}, status=404
+        )
+    return web.json_response({"ok": True})
+
+
 async def live_stop(request: web.Request) -> web.Response:
     camera_id = request.match_info["camera_id"]
     bridge = _bridge()
@@ -572,6 +586,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/ts/{session_id}/stream.ts", ts_stream)
     app.router.add_get("/api/live/{camera_id}", live_ws)
     app.router.add_post("/api/live/{camera_id}/stop", live_stop)
+    app.router.add_post("/api/live/{camera_id}/timing", live_timing)
     if TIZEN_DIR.is_dir():
         app.router.add_get("/app/", app_index)
         app.router.add_static("/app/", TIZEN_DIR, show_index=False)

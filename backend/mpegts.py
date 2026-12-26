@@ -47,10 +47,16 @@ class TsReplay:
         self._remember(block)
         return block
 
+    @property
+    def ready(self) -> bool:
+        """True once a player could start on a keyframe."""
+
+        return bool(self._gop and self._pat and self._pmt)
+
     def snapshot(self) -> bytes:
         """Bytes a new player should get before live data; empty if unknown."""
 
-        if not self._gop or not self._pat or not self._pmt:
+        if not self.ready:
             return b""
         return self._pat + self._pmt + bytes(self._gop)
 

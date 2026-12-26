@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.3
+
+Update the bridge **and** install the new `BlinkLive.wgt`.
+
+- **Shorter TV buffer.** The app now asks for 1 second of video before it plays, then 2, then 4, and uses the first the TV accepts. It used to ask only for 2, which some TVs may refuse, because Samsung documents a minimum of 4.
+- A camera that stutters twice within a minute on the 1-second buffer reopens with the longer one, and keeps it for a week.
+- **Start-up timing.** The bridge log shows how long Blink, the first video, the first keyframe and the TV each took. `/api/doctor` shows the latest start as `last_start`.
+
 ## 1.1.2
 
 Update the bridge **and** install the new `BlinkLive.wgt`. Both changed. Either one still works with 1.1.1 of the other.

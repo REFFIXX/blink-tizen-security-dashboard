@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
@@ -28,6 +29,13 @@ class RelaySession:
         self._stopping = False
         self._stopped = asyncio.Event()
         self._opening: asyncio.Task | None = None
+        self._created = time.monotonic()
+        self.marks: dict[str, int] = {}
+
+    def mark(self, step: str) -> None:
+        """Remember when a start-up step first happened, in ms since the request."""
+
+        self.marks.setdefault(step, round((time.monotonic() - self._created) * 1000))
 
     async def _open(self) -> None:
         raise NotImplementedError

@@ -62,6 +62,7 @@ class HlsSession(RelaySession):
         self.stream = await asyncio.wait_for(
             self.camera.init_livestream(), timeout=45.0
         )
+        self.mark("blink_answer_ms")
         await self.stream.start("127.0.0.1", 0)
         self.feed_task = asyncio.create_task(
             self.stream.feed(), name="blink-hls-relay"
@@ -69,6 +70,7 @@ class HlsSession(RelaySession):
         self.feed_task.add_done_callback(self._feed_finished)
         await self._start_ffmpeg()
         await self._wait_first_segment()
+        self.mark("first_segment_ms")
         self.touch()
         self.liveness_task = asyncio.create_task(
             self._liveness_loop(), name="blink-hls-liveness"
@@ -76,7 +78,12 @@ class HlsSession(RelaySession):
         self.watchdog_task = asyncio.create_task(
             self._watchdog(), name="blink-hls-watchdog"
         )
-        LOGGER.info("HLS live ready for %s", self.camera.name)
+        LOGGER.info(
+            "HLS live ready for %s: Blink answered %.1f s, first segment %.1f s",
+            self.camera.name,
+            self.marks["blink_answer_ms"] / 1000,
+            self.marks["first_segment_ms"] / 1000,
+        )
 
     def _feed_finished(self, task: asyncio.Task) -> None:
         """Fail the start at once when Blink refuses the relay."""
