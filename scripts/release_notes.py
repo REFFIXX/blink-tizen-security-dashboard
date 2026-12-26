@@ -11,6 +11,8 @@ IMAGE = "ghcr.io/reffixx/blink-tizen-security-dashboard"
 UPDATE = """
 ## Update the bridge
 
+> **Using Docker Compose?** Follow [the Compose steps in the wiki](https://github.com/REFFIXX/blink-tizen-security-dashboard/wiki/Updating-and-backup#update-a-docker-compose-setup) instead. The commands below would make you link Blink again.
+
 ```bash
 docker pull {image}:{tag}
 docker rm -f blink-live
